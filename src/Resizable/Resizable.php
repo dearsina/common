@@ -71,15 +71,17 @@ class Resizable extends Prototype {
 	private function logRelTableChange(array $a): bool
 	{
 		extract($a);
+		$where = [
+			"user_id" => $this->user->getId(),
+			"rel_table" => $vars['rel_table'],
+			"rel_id" => $vars['rel_id'],
+		];
 
 		if(!$vars['columns']){
 			$this->sql->delete([
 				"db" => "ui",
 				"table" => "resizable",
-				"where" => [
-					"user_id" => $this->user->getId(),
-					"rel_id" => $vars['rel_id'],
-				],
+				"where" => $where,
 			]);
 			return true;
 		}
@@ -88,10 +90,7 @@ class Resizable extends Prototype {
 		if($resizable = $this->sql->select([
 			"db" => "ui",
 			"table" => "resizable",
-			"where" => [
-				"user_id" => $this->user->getId(),
-				"rel_id" => $vars['rel_id'],
-			],
+			"where" => $where,
 			"limit" => 1,
 		])){
 			$this->sql->update([
@@ -149,7 +148,7 @@ class Resizable extends Prototype {
 		];
 	}
 
-	public static function getColumnData(?string $rel_id = NULL): ?array
+	public static function getColumnData(?string $rel_id = NULL, ?string $rel_table = NULL): ?array
 	{
 		if(!$rel_id){
 			return NULL;
@@ -160,13 +159,18 @@ class Resizable extends Prototype {
 			return NULL;
 		}
 
+		$where = [
+			"user_id" => $user->getId(),
+			"rel_id" => $rel_id,
+		];
+		if($rel_table){
+			$where['rel_table'] = $rel_table;
+		}
+
 		if(!$resizable = mySQL::getInstance()->select([
 			"db" => "ui",
 			"table" => "resizable",
-			"where" => [
-				"user_id" => $user->getId(),
-				"rel_id" => $rel_id,
-			],
+			"where" => $where,
 			"limit" => 1,
 		])){
 			return NULL;
