@@ -59,7 +59,12 @@ class Card extends \App\Common\Prototype {
 	 */
 	public function errorsByUser($a)
 	{
-		return $this->errorBreakdown($a, "created_by", [[
+		return $this->errorBreakdown($a, [
+			"created_by",
+			"connection_id",
+			"anonymous_fingerprint",
+			"anonymous_ip",
+		], [[
 			"field" => "user_link",
 			"header" => "User",
 			"type" => AgGrid::TYPE_HTML,

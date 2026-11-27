@@ -33,6 +33,10 @@ class ErrorLog extends Prototype {
 		"connection_id",
 		"code",
 	];
+	private const ANONYMOUS_FILTER_COLUMNS = [
+		"anonymous_fingerprint",
+		"anonymous_ip",
+	];
 
 	/**
 	 * @param bool|null $output_to_email
@@ -262,15 +266,16 @@ class ErrorLog extends Prototype {
 			break;
 
 		case "user":
-			$results = $this->sql->select([
+			$actor_groups = $this->sql->select([
 				"columns" => [
 					"created_by",
+					"connection_id",
 					"Errors" => ["count", "error_log_id"],
 				],
 				"table" => "error_log",
 				"where" => $where,
-				"order_by" => ["Errors" => "DESC"],
 			]) ?: [];
+			$results = $this->consolidateActorBreakdown($actor_groups);
 			break;
 
 		default:
@@ -289,7 +294,8 @@ class ErrorLog extends Prototype {
 			$results = [$results];
 		}
 		if($breakdown == "user"){
-			$this->addUsersToBreakdown($results);
+			$this->addActorsToBreakdown($results);
+			$results = $this->consolidateAnonymousIdentities($results);
 		}
 
 		$rows = $this->getBreakdownRows($results, $breakdown, $vars);
@@ -311,10 +317,43 @@ class ErrorLog extends Prototype {
 	}
 
 	/**
-	 * Resolve names only after the compact created_by aggregation has completed.
-	 * This avoids joining the user table across every matching error-log row.
+	 * Combine a user's connection-level groups while retaining one group per
+	 * anonymous connection. The covering actor index keeps this initial query compact.
 	 */
-	private function addUsersToBreakdown(array &$results): void
+	private function consolidateActorBreakdown(array $groups): array
+	{
+		if($groups && !str::isNumericArray($groups)){
+			$groups = [$groups];
+		}
+
+		$results = [];
+		foreach($groups as $group){
+			$user_id = $group['created_by'] ?: NULL;
+			$connection_id = $group['connection_id'] ?: NULL;
+			$key = $user_id
+				? "user:{$user_id}"
+				: "connection:" . ($connection_id ?: "none");
+
+			if(!isset($results[$key])){
+				$results[$key] = [
+					"created_by" => $user_id,
+					"connection_id" => $user_id ? NULL : $connection_id,
+					"Errors" => 0,
+				];
+			}
+			$results[$key]['Errors'] += (int)$group['Errors'];
+		}
+
+		$results = array_values($results);
+		usort($results, static function(array $a, array $b): int{
+			return $b['Errors'] <=> $a['Errors'];
+		});
+
+		return $results;
+	}
+
+	/** Resolve user names and anonymous connection metadata after aggregation. */
+	private function addActorsToBreakdown(array &$results): void
 	{
 		$user_ids = array_values(array_unique(array_filter(array_column($results, "created_by"))));
 		$users_by_id = [];
@@ -331,6 +370,7 @@ class ErrorLog extends Prototype {
 				$users_by_id[$user['user_id']] = $user;
 			}
 		}
+		$connections_by_id = $this->getConnectionsById(array_column($results, "connection_id"));
 
 		foreach($results as &$row){
 			$user_id = $row['created_by'] ?: NULL;
@@ -338,8 +378,104 @@ class ErrorLog extends Prototype {
 			$row['user.user_id'] = $user_id;
 			$row['user.first_name'] = $user['first_name'] ?? NULL;
 			$row['user.last_name'] = $user['last_name'] ?? NULL;
+			$row['connection'] = $connections_by_id[$row['connection_id'] ?? NULL] ?? NULL;
 		}
 		unset($row);
+	}
+
+	/** Merge anonymous connections that resolve to the same preferred identifier. */
+	private function consolidateAnonymousIdentities(array $results): array
+	{
+		$consolidated = [];
+		foreach($results as $row){
+			$user_id = $row['created_by'] ?? NULL;
+			$errors = (int)$row['Errors'];
+			$identity = $user_id
+				? ["filter" => "created_by", "value" => $user_id, "label" => NULL]
+				: $this->getPreferredAnonymousIdentity($row['connection'] ?? NULL, $row['connection_id'] ?? NULL);
+			$key = $identity['filter'] . ":" . (string)$identity['value'];
+
+			if(!isset($consolidated[$key])){
+				$row['Errors'] = 0;
+				$row['anonymous_identity'] = $user_id ? NULL : $identity;
+				$consolidated[$key] = $row;
+			}
+			$consolidated[$key]['Errors'] += $errors;
+		}
+
+		$consolidated = array_values($consolidated);
+		usort($consolidated, static function(array $a, array $b): int{
+			return $b['Errors'] <=> $a['Errors'];
+		});
+
+		return $consolidated;
+	}
+
+	/**
+	 * Resolve connection metadata from the hot table first, then its archive.
+	 * Queries are chunked so a large anonymous population does not create one huge IN list.
+	 *
+	 * @return array<string,array>
+	 */
+	private function getConnectionsById(array $connection_ids): array
+	{
+		$connection_ids = array_values(array_unique(array_filter($connection_ids)));
+		$connections_by_id = [];
+
+		foreach(array_chunk($connection_ids, 500) as $id_chunk){
+			foreach(["app", "log"] as $db){
+				$connections = $this->sql->select([
+					"db" => $db,
+					"table" => "connection",
+					"columns" => ["connection_id", "ip", "fingerprint"],
+					"where" => [["connection_id", "IN", $id_chunk]],
+					"include_meta" => true,
+				]) ?: [];
+				if($connections && !str::isNumericArray($connections)){
+					$connections = [$connections];
+				}
+				foreach($connections as $connection){
+					$connection_id = $connection['connection_id'] ?? NULL;
+					if($connection_id && !isset($connections_by_id[$connection_id])){
+						$connections_by_id[$connection_id] = $connection;
+					}
+				}
+			}
+		}
+
+		return $connections_by_id;
+	}
+
+	/** Fingerprint is strongest, followed by IP and finally the connection UUID. */
+	private function getPreferredAnonymousIdentity(?array $connection, ?string $connection_id = NULL): array
+	{
+		if($connection['fingerprint'] ?? NULL){
+			return [
+				"filter" => "anonymous_fingerprint",
+				"value" => (string)$connection['fingerprint'],
+				"label" => "FP {$connection['fingerprint']}",
+			];
+		}
+		if($connection['ip'] ?? NULL){
+			return [
+				"filter" => "anonymous_ip",
+				"value" => (string)$connection['ip'],
+				"label" => "IP {$connection['ip']}",
+			];
+		}
+		if($connection_id){
+			return [
+				"filter" => "connection_id",
+				"value" => $connection_id,
+				"label" => "CO {$connection_id}",
+			];
+		}
+
+		return [
+			"filter" => "connection_id",
+			"value" => NULL,
+			"label" => "No anonymous identifier",
+		];
 	}
 
 	private function getBreakdownRows(array $results, string $breakdown, array $vars): array
@@ -348,7 +484,10 @@ class ErrorLog extends Prototype {
 		$page_action = in_array($vars['resolved'] ?? NULL, ["unresolved", "resolved", "all"], true)
 			? $vars['resolved']
 			: "all";
-		$base_vars = array_intersect_key($vars, array_flip(self::FILTER_COLUMNS));
+		$base_vars = array_intersect_key($vars, array_flip(array_merge(
+			self::FILTER_COLUMNS,
+			self::ANONYMOUS_FILTER_COLUMNS
+		)));
 
 		foreach($results as $index => $row){
 			$errors = (int)$row['Errors'];
@@ -368,10 +507,19 @@ class ErrorLog extends Prototype {
 
 			case "user":
 				$user_id = $row['user.user_id'] ?? NULL;
-				$label = trim(($row['user.first_name'] ?? "") . " " . ($row['user.last_name'] ?? "")) ?: "(Not logged in)";
+				$label = $user_id
+					? (trim(($row['user.first_name'] ?? "") . " " . ($row['user.last_name'] ?? "")) ?: "User " . substr($user_id, 0, 8))
+					: $row['anonymous_identity']['label'];
 				$link_vars = array_merge($base_vars, ["created_by" => $user_id]);
+				if(!$user_id){
+					foreach(self::ANONYMOUS_FILTER_COLUMNS as $filter_column){
+						unset($link_vars[$filter_column]);
+					}
+					unset($link_vars['connection_id']);
+					$link_vars[$row['anonymous_identity']['filter']] = $row['anonymous_identity']['value'];
+				}
 				$rows[] = [
-					"id" => "user-" . md5((string)$user_id . "-{$index}"),
+					"id" => "actor-" . md5((string)($user_id ?: $row['anonymous_identity']['filter'] . ":" . $row['anonymous_identity']['value']) . "-{$index}"),
 					"user" => $label,
 					"user_link" => $this->encodeBreakdownLink($label, $page_action, $link_vars),
 					"errors" => $errors,
@@ -480,6 +628,7 @@ class ErrorLog extends Prototype {
 				"issue_tracker_id",
 				"created",
 				"created_by",
+				"connection_id",
 			],
 			"where" => $where,
 			"order_by" => $this->getErrorsOrderBy($request),
@@ -503,6 +652,7 @@ class ErrorLog extends Prototype {
 		}
 
 		$this->addUsersToErrors($errors);
+		$this->addConnectionsToErrors($errors);
 		$last_error_log_id = end($errors)['error_log_id'];
 		$rows = array_map(function(array $error){
 			return $this->rowHandler($error);
@@ -590,7 +740,42 @@ class ErrorLog extends Prototype {
 			$where[$column] = $vars[$column];
 		}
 
+		foreach(self::ANONYMOUS_FILTER_COLUMNS as $filter_column){
+			if(!array_key_exists($filter_column, $vars)){
+				continue;
+			}
+			$connection_ids = $this->getConnectionIdsByAnonymousFilter($filter_column, $vars[$filter_column]);
+			# An impossible sentinel keeps an unmatched identity from broadening the result.
+			$where[] = ["connection_id", "IN", $connection_ids ?: ["__no_matching_connection__"]];
+			break;
+		}
+
 		return $where;
+	}
+
+	private function getConnectionIdsByAnonymousFilter(string $filter_column, $value): array
+	{
+		$connection_column = $filter_column == "anonymous_fingerprint" ? "fingerprint" : "ip";
+		$connection_ids = [];
+		foreach(["app", "log"] as $db){
+			$connections = $this->sql->select([
+				"db" => $db,
+				"table" => "connection",
+				"columns" => ["connection_id"],
+				"where" => [$connection_column => $value],
+				"include_meta" => true,
+			]) ?: [];
+			if($connections && !str::isNumericArray($connections)){
+				$connections = [$connections];
+			}
+			foreach($connections as $connection){
+				if($connection['connection_id'] ?? NULL){
+					$connection_ids[] = $connection['connection_id'];
+				}
+			}
+		}
+
+		return array_values(array_unique($connection_ids));
 	}
 
 	private function getErrorsOrderBy(array $request): array
@@ -630,6 +815,22 @@ class ErrorLog extends Prototype {
 		foreach($errors as &$error){
 			$user = $users_by_id[$error['created_by']] ?? NULL;
 			$error['user'] = $user ? [$user] : [];
+		}
+		unset($error);
+	}
+
+	private function addConnectionsToErrors(array &$errors): void
+	{
+		$connection_ids = [];
+		foreach($errors as $error){
+			if(empty($error['created_by']) && !empty($error['connection_id'])){
+				$connection_ids[] = $error['connection_id'];
+			}
+		}
+		$connections_by_id = $this->getConnectionsById($connection_ids);
+
+		foreach($errors as &$error){
+			$error['connection'] = $connections_by_id[$error['connection_id'] ?? NULL] ?? NULL;
 		}
 		unset($error);
 	}
@@ -747,6 +948,31 @@ class ErrorLog extends Prototype {
 
 		str::addNames($error['user']);
 		$button_id = str::id("buttons");
+		$user = $error['user'][0] ?? NULL;
+		if($user){
+			$user_label = $user['full_name'] ?: ("User " . substr($user['user_id'], 0, 8));
+			$user_hash = [
+				"rel_table" => "user",
+				"rel_id" => $user['user_id'],
+			];
+		}
+		else {
+			$anonymous_identity = $this->getPreferredAnonymousIdentity(
+				$error['connection'] ?? NULL,
+				$error['connection_id'] ?? NULL
+			);
+			$user_label = $anonymous_identity['label'];
+			$user_hash = [
+				"rel_table" => "error_log",
+				"action" => $error['resolved'] ? "resolved" : "unresolved",
+				"vars" => [
+					"created_by" => "NULL",
+					$anonymous_identity['filter'] => $anonymous_identity['value'] === NULL
+						? "NULL"
+						: rawurlencode((string)$anonymous_identity['value']),
+				],
+			];
+		}
 		$row['User'] = [
 			"sm" => 1,
 			//			"header_style" => [
@@ -757,11 +983,8 @@ class ErrorLog extends Prototype {
 			//			],
 			"class" => "text-flat",
 			"col_name" => "user.first_name",
-			"html" => $error['user'][0]['full_name'] ?: "(Not logged in)",
-			"hash" => $error['user'][0]['user_id'] ? [
-				"rel_table" => "user",
-				"rel_id" => $error['user'][0]['user_id'],
-			] : NULL,
+			"html" => htmlspecialchars($user_label, ENT_QUOTES, "UTF-8"),
+			"hash" => $user_hash,
 		];
 
 		$row['Actions'] = [
