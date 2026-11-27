@@ -4,6 +4,7 @@
 namespace App\Common\ErrorLog;
 
 use App\Common\Prototype;
+use App\Common\href;
 use App\Common\str;
 use App\UI\Button;
 use App\UI\Icon;
@@ -21,6 +22,17 @@ class ErrorLog extends Prototype {
 	const MAX_ERROR_BODY_LENGTH = 5000;
 	const DEFAULT_PAGE_LENGTH = 10;
 	const MAX_PAGE_LENGTH = 100;
+	private const FILTER_COLUMNS = [
+		"error_log_id",
+		"title",
+		"created_by",
+		"rel_table",
+		"action",
+		"subdomain",
+		"issue_tracker_id",
+		"connection_id",
+		"code",
+	];
 
 	/**
 	 * @param bool|null $output_to_email
@@ -215,6 +227,200 @@ class ErrorLog extends Prototype {
 	}
 
 	/**
+	 * Load one of the three error-summary AG Grids after the page has rendered.
+	 */
+	public function getBreakdown(array $a): bool
+	{
+		str::replaceNullStrings($a);
+
+		if(!$this->user->is("admin")){
+			return $this->accessDenied($a);
+		}
+		# These read-only requests may run together; do not serialize them on the PHP session lock.
+		if(session_status() === PHP_SESSION_ACTIVE){
+			session_write_close();
+		}
+
+		$vars = str::urldecode($a['vars'] ?: []);
+		$breakdown = $vars['breakdown'] ?? NULL;
+		if(!in_array($breakdown, ["type", "user", "route"], true)){
+			throw new \InvalidArgumentException("An invalid error-log breakdown was requested.");
+		}
+
+		$where = $this->getErrorsWhere($vars);
+		switch($breakdown) {
+		case "type":
+			$results = $this->sql->select([
+				"columns" => [
+					"Type" => "title",
+					"Errors" => ["count", "error_log_id"],
+				],
+				"table" => "error_log",
+				"where" => $where,
+				"order_by" => ["Errors" => "DESC"],
+			]) ?: [];
+			break;
+
+		case "user":
+			$results = $this->sql->select([
+				"columns" => [
+					"created_by",
+					"Errors" => ["count", "error_log_id"],
+				],
+				"table" => "error_log",
+				"where" => $where,
+				"order_by" => ["Errors" => "DESC"],
+			]) ?: [];
+			break;
+
+		default:
+			$results = $this->sql->select([
+				"columns" => [
+					"rel_table",
+					"action",
+					"Errors" => ["count", "error_log_id"],
+				],
+				"table" => "error_log",
+				"where" => $where,
+				"order_by" => ["Errors" => "DESC"],
+			]) ?: [];
+		}
+		if($results && !str::isNumericArray($results)){
+			$results = [$results];
+		}
+		if($breakdown == "user"){
+			$this->addUsersToBreakdown($results);
+		}
+
+		$rows = $this->getBreakdownRows($results, $breakdown, $vars);
+		$count = count($rows);
+		Table::compressAndSetOutputVars([
+			"id" => (string)($vars['id'] ?? ""),
+			"rows" => $rows ?: NULL,
+			"batch" => [
+				"request_id" => $vars['ag_grid_request_id'] ?? NULL,
+				"initial" => true,
+				"append" => false,
+				"complete" => true,
+				"loaded" => $count,
+				"total" => $count,
+			],
+		]);
+
+		return true;
+	}
+
+	/**
+	 * Resolve names only after the compact created_by aggregation has completed.
+	 * This avoids joining the user table across every matching error-log row.
+	 */
+	private function addUsersToBreakdown(array &$results): void
+	{
+		$user_ids = array_values(array_unique(array_filter(array_column($results, "created_by"))));
+		$users_by_id = [];
+		if($user_ids){
+			$users = $this->sql->select([
+				"table" => "user",
+				"columns" => ["user_id", "first_name", "last_name"],
+				"where" => [["user_id", "IN", $user_ids]],
+			]) ?: [];
+			if($users && !str::isNumericArray($users)){
+				$users = [$users];
+			}
+			foreach($users as $user){
+				$users_by_id[$user['user_id']] = $user;
+			}
+		}
+
+		foreach($results as &$row){
+			$user_id = $row['created_by'] ?: NULL;
+			$user = $users_by_id[$user_id] ?? [];
+			$row['user.user_id'] = $user_id;
+			$row['user.first_name'] = $user['first_name'] ?? NULL;
+			$row['user.last_name'] = $user['last_name'] ?? NULL;
+		}
+		unset($row);
+	}
+
+	private function getBreakdownRows(array $results, string $breakdown, array $vars): array
+	{
+		$rows = [];
+		$page_action = in_array($vars['resolved'] ?? NULL, ["unresolved", "resolved", "all"], true)
+			? $vars['resolved']
+			: "all";
+		$base_vars = array_intersect_key($vars, array_flip(self::FILTER_COLUMNS));
+
+		foreach($results as $index => $row){
+			$errors = (int)$row['Errors'];
+			switch($breakdown) {
+			case "type":
+				$type = $row['Type'] ?: NULL;
+				$link_vars = array_merge($base_vars, ["title" => $type]);
+				$label = $type ?: "(None)";
+				$rows[] = [
+					"id" => "type-" . md5((string)$type . "-{$index}"),
+					"type" => $label,
+					"type_link" => $this->encodeBreakdownLink($label, $page_action, $link_vars),
+					"errors" => $errors,
+					"errors_link" => $this->encodeBreakdownLink((string)$errors, $page_action, $link_vars),
+				];
+				break;
+
+			case "user":
+				$user_id = $row['user.user_id'] ?? NULL;
+				$label = trim(($row['user.first_name'] ?? "") . " " . ($row['user.last_name'] ?? "")) ?: "(Not logged in)";
+				$link_vars = array_merge($base_vars, ["created_by" => $user_id]);
+				$rows[] = [
+					"id" => "user-" . md5((string)$user_id . "-{$index}"),
+					"user" => $label,
+					"user_link" => $this->encodeBreakdownLink($label, $page_action, $link_vars),
+					"errors" => $errors,
+					"errors_link" => $this->encodeBreakdownLink((string)$errors, $page_action, $link_vars),
+				];
+				break;
+
+			default:
+				$rel_table = $row['rel_table'] ?: NULL;
+				$action = $row['action'] ?: NULL;
+				$table_label = $rel_table ?: "(None)";
+				$action_label = $action ?: "(None)";
+				$table_vars = array_merge($base_vars, ["rel_table" => $rel_table]);
+				$action_vars = array_merge($base_vars, ["action" => $action]);
+				$route_vars = array_merge($base_vars, ["rel_table" => $rel_table, "action" => $action]);
+				$rows[] = [
+					"id" => "route-" . md5((string)$rel_table . "\0" . (string)$action . "-{$index}"),
+					"table" => $table_label,
+					"table_link" => $this->encodeBreakdownLink($table_label, $page_action, $table_vars),
+					"action" => $action_label,
+					"action_link" => $this->encodeBreakdownLink($action_label, $page_action, $action_vars),
+					"errors" => $errors,
+					"errors_link" => $this->encodeBreakdownLink((string)$errors, $page_action, $route_vars),
+				];
+			}
+		}
+
+		return $rows;
+	}
+
+	private function encodeBreakdownLink(string $label, string $action, array $vars): string
+	{
+		foreach($vars as $key => $value){
+			$vars[$key] = $value === NULL ? "NULL" : rawurlencode((string)$value);
+		}
+
+		$html = href::a([
+			"hash" => [
+				"rel_table" => "error_log",
+				"action" => $action,
+				"vars" => $vars,
+			],
+			"html" => htmlspecialchars($label, ENT_QUOTES, "UTF-8"),
+		]);
+
+		return base64_encode($html ?: "");
+	}
+
+	/**
 	 * Return one bounded batch for the on-demand error table.
 	 *
 	 * The default order uses a cursor so older pages do not repeatedly scan and
@@ -377,17 +583,7 @@ class ErrorLog extends Prototype {
 			break;
 		}
 
-		foreach([
-			"error_log_id",
-			"title",
-			"created_by",
-			"rel_table",
-			"action",
-			"subdomain",
-			"issue_tracker_id",
-			"connection_id",
-			"code",
-		] as $column){
+		foreach(self::FILTER_COLUMNS as $column){
 			if(!array_key_exists($column, $vars)){
 				continue;
 			}

@@ -5,6 +5,7 @@ namespace App\Common\ErrorLog;
 
 
 use App\Common\str;
+use App\UI\AgGrid\AgGrid;
 use App\UI\Icon;
 use App\UI\Table;
 
@@ -33,48 +34,22 @@ class Card extends \App\Common\Prototype {
 	 */
 	public function errorsByType($a)
 	{
-		# Replace "NULL" with NULL values
-		str::replaceNullStrings($a);
-
-		extract($a);
-
-		$results = $this->sql->select([
-			"columns" => [
-				"Type" => "title",
-				"Errors" => ["count", "error_log_id"],
-			],
-			"table" => $rel_table,
-			"where" => array_merge($a['vars'] ?: [], [
-				["resolved", "=", $a['action'] == 'unresolved' ? NULL : false],
-				["resolved", "<>", $a['action'] == 'resolved' ? NULL : false],
-			]),
-			"order_by" => [
-				"Errors" => "DESC",
-			],
-		]);
-
-		if($results){
-			foreach($results as $row){
-				$hash = [
-					"rel_table" => $rel_table,
-					"action" => $action,
-					"vars" => array_merge($a['vars'] ?: [], [
-						"title" => $row['Type'] ? rawurlencode($row['Type']) : "NULL",
-					]),
-				];
-				$errors[] = [
-					"Type" => [
-						"hash" => $hash,
-						"html" => $row['Type'] ?: "(None)",
-					],
-					"Errors" => [
-						"hash" => $hash,
-						"html" => $row['Errors'],
-					],
-				];
-			}
-		}
-		return $this->errorBreakdown($a, "title", $errors, "Unresolved errors by type", "object-group");
+		return $this->errorBreakdown($a, "title", [[
+			"field" => "type_link",
+			"header" => "Type",
+			"type" => AgGrid::TYPE_HTML,
+			"value_field" => "type",
+			"flex" => 1,
+			"min_width" => 170,
+		], [
+			"field" => "errors_link",
+			"header" => "Errors",
+			"type" => AgGrid::TYPE_HTML,
+			"value_field" => "errors",
+			"filter" => "agNumberColumnFilter",
+			"cell_class" => "number-cell",
+			"width" => 110,
+		]], "Unresolved errors by type", "object-group", "type");
 	}
 
 	/**
@@ -84,58 +59,22 @@ class Card extends \App\Common\Prototype {
 	 */
 	public function errorsByUser($a)
 	{
-		# Replace "NULL" with NULL values
-		str::replaceNullStrings($a);
-
-		extract($a);
-		$results = $this->sql->select([
-			"flat" => true,
-			"columns" => [
-				"Errors" => ["count", "error_log_id"],
-			],
-			"table" => "error_log",
-			"left_join" => [[
-				"columns" => [
-					"user_id",
-					"first_name",
-					"last_name",
-				],
-				"table" => "user",
-				"on" => [
-					"user_id" => ["error_log", "created_by"],
-				],
-			]],
-			"where" => array_merge($a['vars'] ?: [], [
-				["resolved", "=", $a['action'] == 'unresolved' ? NULL : false],
-				["resolved", "<>", $a['action'] == 'resolved' ? NULL : false],
-			]),
-			"order_by" => [
-				"error_log_id_count" => "DESC",
-			],
-		]);
-
-		if($results){
-			foreach($results as $row){
-				$hash = [
-					"rel_table" => $rel_table,
-					"action" => $action,
-					"vars" => array_merge($a['vars'] ?: [], [
-						"created_by" => rawurlencode($row['user.user_id']) ?: "NULL",
-					]),
-				];
-				$errors[] = [
-					"Type" => [
-						"hash" => $hash,
-						"html" => trim("{$row['user.first_name']} {$row['user.last_name']}") ?: "(Not logged in)",
-					],
-					"Errors" => [
-						"hash" => $hash,
-						"html" => $row['Errors'],
-					],
-				];
-			}
-		}
-		return $this->errorBreakdown($a, "created_by", $errors, "Unresolved errors by user", Icon::get("user"));
+		return $this->errorBreakdown($a, "created_by", [[
+			"field" => "user_link",
+			"header" => "User",
+			"type" => AgGrid::TYPE_HTML,
+			"value_field" => "user",
+			"flex" => 1,
+			"min_width" => 170,
+		], [
+			"field" => "errors_link",
+			"header" => "Errors",
+			"type" => AgGrid::TYPE_HTML,
+			"value_field" => "errors",
+			"filter" => "agNumberColumnFilter",
+			"cell_class" => "number-cell",
+			"width" => 110,
+		]], "Unresolved errors by user", Icon::get("user"), "user");
 	}
 
 	/**
@@ -145,77 +84,30 @@ class Card extends \App\Common\Prototype {
 	 */
 	public function errorsByReltable($a)
 	{
-		# Replace "NULL" with NULL values
-		str::replaceNullStrings($a);
-
-		extract($a);
-		$results = $this->sql->select([
-			"columns" => [
-				"rel_table",
-				"action",
-				"Errors" => ["count", "error_log_id"],
-			],
-			"table" => "error_log",
-			"where" => array_merge($a['vars'] ?: [], [
-				["resolved", "=", $a['action'] == 'unresolved' ? NULL : false],
-				["resolved", "<>", $a['action'] == 'resolved' ? NULL : false],
-			]),
-			"order_by" => [
-				"Errors" => "DESC",
-			],
-		]);
-
-		if($results){
-			foreach($results as $row){
-
-				$rel_table_hash = [
-					"rel_table" => $rel_table,
-					"action" => $action,
-					"vars" => array_merge($a['vars'] ?: [], [
-						"rel_table" => $row['rel_table'] ? rawurlencode($row['rel_table']) : "NULL",
-					]),
-				];
-
-				$action_hash = [
-					"rel_table" => $rel_table,
-					"action" => $action,
-					"vars" => array_merge($a['vars'] ?: [], [
-						"action" => $row['action'] ? rawurlencode($row['action']) : "NULL",
-					]),
-				];
-
-				$hash = [
-					"rel_table" => $rel_table,
-					"action" => $action,
-					"vars" => array_merge($a['vars'] ?: [], [
-						"rel_table" => $row['rel_table'] ? rawurlencode($row['rel_table']) : "NULL",
-						"action" => $row['action'] ? rawurlencode($row['action']) : "NULL",
-					]),
-				];
-
-				$errors[] = [
-					"Table" => [
-						"hash" => $rel_table_hash,
-						"html" => $row['rel_table'] ?: "(None)",
-						"class" => "text-flat",
-						"sm" => 4,
-					],
-					"Action" => [
-						"hash" => $action_hash,
-						"html" => $row['action'] ?: "(None)",
-						"class" => "text-flat",
-						"sm" => 6,
-					],
-					"Errors" => [
-						"hash" => $hash,
-						"html" => $row['Errors'],
-						"class" => "text-flat",
-						"sm" => 2,
-					],
-				];
-			}
-		}
-		return $this->errorBreakdown($a, ["rel_table", "action"], $errors, "Unresolved errors by rel_table//action", "table");
+		return $this->errorBreakdown($a, ["rel_table", "action"], [[
+			"field" => "table_link",
+			"header" => "Table",
+			"type" => AgGrid::TYPE_HTML,
+			"value_field" => "table",
+			"flex" => 4,
+			"min_width" => 120,
+		], [
+			"field" => "action_link",
+			"header" => "Action",
+			"type" => AgGrid::TYPE_HTML,
+			"value_field" => "action",
+			"flex" => 6,
+			"min_width" => 140,
+		], [
+			"field" => "errors_link",
+			"header" => "Errors",
+			"type" => AgGrid::TYPE_HTML,
+			"value_field" => "errors",
+			"filter" => "agNumberColumnFilter",
+			"cell_class" => "number-cell",
+			"flex" => 2,
+			"min_width" => 90,
+		]], "Unresolved errors by rel_table//action", "table", "route");
 	}
 
 	/**
@@ -223,26 +115,22 @@ class Card extends \App\Common\Prototype {
 	 *
 	 * @param array      $a
 	 * @param            $var
-	 * @param array|null $errors
+	 * @param array      $columns
 	 * @param string     $title
 	 * @param string     $icon
+	 * @param string     $breakdown
 	 *
 	 * @return string
 	 */
-	private function errorBreakdown(array $a, $var, ?array $errors, string $title, string $icon)
+	private function errorBreakdown(array $a, $var, array $columns, string $title, string $icon, string $breakdown)
 	{
 		extract($a);
 
 		if(!is_array($vars)){
 			$vars = [];
 		}
-
-		if($errors){
-			$body = Table::generate($errors);
-		}
-		else {
-			$body = "<div class=\"text-silent align-text-center\">No errors logged</div>";
-		}
+		$button = NULL;
+		$var_array = [];
 
 		foreach(is_array($var) ? $var : [$var] as $v){
 			$var_array[$v] = NULL;
@@ -261,6 +149,21 @@ class Card extends \App\Common\Prototype {
 			];
 		}
 
+		$grid_id = str::id("error_log_{$breakdown}");
+		$request_vars = $vars;
+		$request_vars['resolved'] = $action;
+		$request_vars['breakdown'] = $breakdown;
+		foreach($request_vars as $key => $val){
+			if($val === NULL){
+				$request_vars[$key] = "NULL";
+			}
+		}
+
+		$grid = new AgGrid($grid_id);
+		$grid->setColumns($columns);
+		$grid->setHeight("50vh");
+		$grid->setRequest($rel_table, "breakdown", "get_breakdown", $request_vars);
+
 		$card = new \App\UI\Card\Card([
 			"header" => [
 				"icon" => $icon,
@@ -269,10 +172,9 @@ class Card extends \App\Common\Prototype {
 			],
 			"body" => [
 				"style" => [
-					"max-height" => "50vh",
-					"overflow" => "auto",
+					"padding" => 0,
 				],
-				"html" => $body,
+				"html" => $grid->getHtml(),
 			],
 		]);
 
