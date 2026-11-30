@@ -338,6 +338,9 @@ class ErrorLog extends Prototype {
 				"identity_value" => [$identity_value],
 				"Errors" => ["sum", "Errors"],
 			],
+			# The outer error_log alias is a derived table containing only connection_id
+			# and Errors, so it has no soft-delete column of its own.
+			"include_removed" => true,
 			# Collapse the indexed error rows to one row per connection before joining
 			# connection metadata. The outer query then merges those connections by identity.
 			"table" => [
