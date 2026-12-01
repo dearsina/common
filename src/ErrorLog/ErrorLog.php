@@ -770,13 +770,17 @@ class ErrorLog extends Prototype {
 			array_keys($error_user_counts)
 		)));
 		$users = $this->getAnonymousIdentityUsers($user_ids, $connection_user_counts, $error_user_counts);
+		$ip_details = $identity_type == "anonymous_ip"
+			? $this->getAnonymousIpDetails((string)$identity_value)
+			: [];
 
 		$this->output->modal($this->modal()->anonymousIdentity(
 			$identity_type,
 			(string)$identity_value,
 			$connections,
 			$users,
-			$errors
+			$errors,
+			$ip_details
 		));
 		$this->hash->set(-1);
 		$this->hash->silent();
@@ -824,6 +828,29 @@ class ErrorLog extends Prototype {
 		});
 
 		return $connections;
+	}
+
+	/** Load only geolocation data already stored for this IP; never performs an external lookup. */
+	private function getAnonymousIpDetails(string $ip): array
+	{
+		$details = $this->sql->select([
+			"db" => "app",
+			"table" => "geolocation",
+			"columns" => "*",
+			"where" => ["ip" => $ip],
+			"include_meta" => true,
+			"include_removed" => true,
+		]) ?: [];
+		if($details && !str::isNumericArray($details)){
+			$details = [$details];
+		}
+		usort($details, static function(array $a, array $b): int{
+			$a_time = $a['updated'] ?? $a['created'] ?? "";
+			$b_time = $b['updated'] ?? $b['created'] ?? "";
+			return strcmp((string)$b_time, (string)$a_time);
+		});
+
+		return $details;
 	}
 
 	/**

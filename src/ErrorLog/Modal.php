@@ -14,14 +14,17 @@ use App\UI\Table;
  * @package App\Common\ErrorLog
  */
 class Modal extends \App\Common\Prototype {
-	public function anonymousIdentity(string $identity_type, string $identity_value, array $connections, array $users, array $errors): string
+	public function anonymousIdentity(string $identity_type, string $identity_value, array $connections, array $users, array $errors, array $ip_details = []): string
 	{
 		$label = $this->anonymousIdentityLabel($identity_type, $identity_value);
-		$tabs = [
-			$this->anonymousAssociationsTab($identity_type, $connections, $users),
+		$tabs = [$this->anonymousAssociationsTab($identity_type, $connections, $users)];
+		if($identity_type == "anonymous_ip"){
+			$tabs[] = $this->anonymousIpDetailsTab($identity_value, $ip_details);
+		}
+		$tabs = array_merge($tabs, [
 			$this->anonymousUsersTab($users),
 			$this->anonymousErrorsTab($identity_type, $identity_value, $errors),
-		];
+		]);
 
 		$modal = new \App\UI\Modal\Modal([
 			"size" => "xl",
@@ -38,12 +41,91 @@ class Modal extends \App\Common\Prototype {
 		return $modal->getHTML();
 	}
 
+	private function anonymousIpDetailsTab(string $ip, array $ip_details): array
+	{
+		$record = reset($ip_details) ?: [];
+		if(!$record){
+			$html = $this->anonymousEmpty("No stored geolocation details were found for this IP address.");
+		}
+		else {
+			$record['ip'] = $record['ip'] ?? $ip;
+			$preferred_order = [
+				"ip", "type", "city", "region_name", "region", "country_name", "country_code",
+				"continent_name", "continent_code", "zip", "postal", "latitude", "longitude",
+				"time_zone", "timezone", "calling_code", "asn", "organisation", "organization",
+				"carrier", "created", "updated",
+			];
+			$ordered = [];
+			foreach($preferred_order as $key){
+				if(array_key_exists($key, $record)){
+					$ordered[$key] = $record[$key];
+					unset($record[$key]);
+				}
+			}
+			$ordered = array_merge($ordered, $record);
+			$rows = [];
+			foreach($ordered as $key => $value){
+				if($value === NULL || $value === "" || $key == "removed_by"){
+					continue;
+				}
+				$rows[] = [
+					"Detail" => htmlspecialchars(str::title((string)$key, false, true), ENT_QUOTES, "UTF-8"),
+					"Value" => $this->anonymousIpDetailValue((string)$key, $value),
+				];
+			}
+			$latitude = $ordered['latitude'] ?? NULL;
+			$longitude = $ordered['longitude'] ?? NULL;
+			if($latitude !== NULL && $longitude !== NULL){
+				$map_url = "https://www.google.com/maps/@" . rawurlencode((string)$latitude)
+					. "," . rawurlencode((string)$longitude) . ",8z";
+				$rows[] = [
+					"Detail" => "Map",
+					"Value" => '<a href="' . htmlspecialchars($map_url, ENT_QUOTES, "UTF-8") . '" target="_blank" rel="noopener">View map</a>',
+				];
+			}
+			if(count($ip_details) > 1){
+				$rows[] = [
+					"Detail" => "Stored records",
+					"Value" => str::number(count($ip_details), NULL, NULL, 0),
+				];
+			}
+			$html = Table::generate($rows);
+		}
+
+		return [
+			"id" => "anonymous-identity-ip-details",
+			"header" => "IP details",
+			"icon" => ["name" => "location-dot", "type" => "light"],
+			"body" => ["html" => $html],
+		];
+	}
+
+	private function anonymousIpDetailValue(string $key, $value): string
+	{
+		if(is_array($value) || is_object($value)){
+			$value = json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+		}
+		if(is_bool($value)){
+			return $value ? "Yes" : "No";
+		}
+		if(in_array($key, ["created", "updated", "removed"], true)){
+			return $this->anonymousDate($value);
+		}
+		$value = htmlspecialchars((string)$value, ENT_QUOTES, "UTF-8");
+		if(in_array($key, ["ip", "latitude", "longitude", "asn", "route"], true)){
+			return str::monospace($value);
+		}
+
+		return $value;
+	}
+
 	private function anonymousAssociationsTab(string $identity_type, array $connections, array $users): array
 	{
 		if($identity_type == "connection_id"){
 			return [
 				"id" => "anonymous-identity-connections",
 				"header" => "Connection details",
+				"icon" => ["name" => "link", "type" => "light"],
 				"body" => ["html" => $this->anonymousConnectionTable($connections, $users)],
 			];
 		}
@@ -87,8 +169,8 @@ class Modal extends \App\Common\Prototype {
 					"html" => str::monospace(htmlspecialchars($value, ENT_QUOTES, "UTF-8")),
 					"hash" => $this->anonymousIdentityHash($related_type, $value),
 				],
-				"Connections" => str::number($group['connections']),
-				"Users" => str::number(count($group['users'])),
+				"Connections" => str::number($group['connections'], NULL, NULL, 0),
+				"Users" => str::number(count($group['users']), NULL, NULL, 0),
 				"First seen" => $this->anonymousDate($group['first_seen']),
 				"Last seen" => $this->anonymousDate($group['last_seen']),
 			];
@@ -100,6 +182,7 @@ class Modal extends \App\Common\Prototype {
 		return [
 			"id" => "anonymous-identity-associations",
 			"header" => $is_ip ? "Fingerprints" : "IP addresses",
+			"icon" => ["name" => $is_ip ? "fingerprint" : "location-dot", "type" => "light"],
 			"body" => [
 				"html" => $rows
 					? Table::generate($rows)
@@ -151,14 +234,15 @@ class Modal extends \App\Common\Prototype {
 				],
 				"Email" => htmlspecialchars((string)($user['email'] ?? "-"), ENT_QUOTES, "UTF-8"),
 				"User ID" => str::monospace(htmlspecialchars($user_id, ENT_QUOTES, "UTF-8")),
-				"Connections" => str::number((int)$user['connection_count']),
-				"Errors" => str::number((int)$user['error_count']),
+				"Connections" => str::number((int)$user['connection_count'], NULL, NULL, 0),
+				"Errors" => str::number((int)$user['error_count'], NULL, NULL, 0),
 			];
 		}
 
 		return [
 			"id" => "anonymous-identity-users",
 			"header" => "Users",
+			"icon" => ["name" => "users", "type" => "light"],
 			"body" => [
 				"html" => $rows
 					? Table::generate($rows)
@@ -189,7 +273,7 @@ class Modal extends \App\Common\Prototype {
 					"hash" => ["rel_table" => "error_log", "action" => "all", "vars" => $route_vars],
 				],
 				"Errors" => [
-					"html" => str::number((int)$error['Errors']),
+					"html" => str::number((int)$error['Errors'], NULL, NULL, 0),
 					"hash" => ["rel_table" => "error_log", "action" => "all", "vars" => $all_vars],
 				],
 				"First seen" => $this->anonymousDate($error['FirstSeen'] ?? NULL),
@@ -200,6 +284,7 @@ class Modal extends \App\Common\Prototype {
 		return [
 			"id" => "anonymous-identity-errors",
 			"header" => "Errors",
+			"icon" => ["name" => "triangle-exclamation", "type" => "light"],
 			"body" => [
 				"html" => $rows
 					? Table::generate($rows)
