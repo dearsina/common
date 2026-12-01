@@ -2024,7 +2024,10 @@ class User extends Prototype {
 
 		# Get the connection ID
 		$connection = new Connection();
-		$connection_id = $connection->setConnection($vars);
+		$connection_id = $connection->setConnection([
+			"fingerprint" => $vars['subscription_id'],
+			"tab_id" => $vars['tab_id'],
+		]);
 
 		# The CSRF token is the connection UUID, return it to the user
 		$this->output->setVar("token", $connection_id);
