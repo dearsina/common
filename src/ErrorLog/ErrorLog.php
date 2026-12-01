@@ -533,21 +533,27 @@ class ErrorLog extends Prototype {
 
 			case "user":
 				$user_id = $row['user.user_id'] ?? NULL;
+				$anonymous_identity = $row['anonymous_identity'] ?? NULL;
 				$label = $user_id
 					? (trim(($row['user.first_name'] ?? "") . " " . ($row['user.last_name'] ?? "")) ?: "User " . substr($user_id, 0, 8))
-					: $row['anonymous_identity']['label'];
+					: $anonymous_identity['label'];
 				$link_vars = array_merge($base_vars, ["created_by" => $user_id]);
 				if(!$user_id){
 					foreach(self::ANONYMOUS_FILTER_COLUMNS as $filter_column){
 						unset($link_vars[$filter_column]);
 					}
 					unset($link_vars['connection_id']);
-					$link_vars[$row['anonymous_identity']['filter']] = $row['anonymous_identity']['value'];
+					$link_vars[$anonymous_identity['filter']] = $anonymous_identity['value'];
 				}
+				$identity_modal = !$user_id && $anonymous_identity['value'] !== NULL && $anonymous_identity['value'] !== "";
+				$user_link_vars = $identity_modal ? [
+					"identity_type" => $anonymous_identity['filter'],
+					"identity_value" => $anonymous_identity['value'],
+				] : $link_vars;
 				$rows[] = [
-					"id" => "actor-" . md5((string)($user_id ?: $row['anonymous_identity']['filter'] . ":" . $row['anonymous_identity']['value']) . "-{$index}"),
+					"id" => "actor-" . md5((string)($user_id ?: $anonymous_identity['filter'] . ":" . $anonymous_identity['value']) . "-{$index}"),
 					"user" => $label,
-					"user_link" => $this->encodeBreakdownLink($label, $page_action, $link_vars),
+					"user_link" => $this->encodeBreakdownLink($label, $identity_modal ? "anonymousIdentity" : $page_action, $user_link_vars),
 					"errors" => $errors,
 					"errors_link" => $this->encodeBreakdownLink((string)$errors, $page_action, $link_vars),
 				];
@@ -726,6 +732,189 @@ class ErrorLog extends Prototype {
 		$this->hash->silent();
 
 		return true;
+	}
+
+	/** Open the investigation modal for an anonymous fingerprint, IP, or connection ID. */
+	public function anonymousIdentity(array $a): bool
+	{
+		str::replaceNullStrings($a);
+		if(!$this->user->is("admin")){
+			return $this->accessDenied($a);
+		}
+
+		$vars = str::urldecode($a['vars'] ?: []);
+		$identity_type = $vars['identity_type'] ?? NULL;
+		$identity_value = $vars['identity_value'] ?? NULL;
+		if(!in_array($identity_type, ["anonymous_fingerprint", "anonymous_ip", "connection_id"], true)
+			|| $identity_value === NULL || $identity_value === ""){
+			throw new \InvalidArgumentException("A valid anonymous identity is required.");
+		}
+
+		$connections = $this->getAnonymousIdentityConnections($identity_type, (string)$identity_value);
+		$connection_ids = array_values(array_unique(array_filter(array_column($connections, "connection_id"))));
+		if($identity_type == "connection_id" && !$connection_ids){
+			$connection_ids[] = (string)$identity_value;
+		}
+
+		$error_user_counts = [];
+		$errors = $this->getAnonymousIdentityErrorSummary($connection_ids, $error_user_counts);
+		$connection_user_counts = [];
+		foreach($connections as $connection){
+			if($connection['user_id'] ?? NULL){
+				$user_id = $connection['user_id'];
+				$connection_user_counts[$user_id] = ($connection_user_counts[$user_id] ?? 0) + 1;
+			}
+		}
+		$user_ids = array_values(array_unique(array_merge(
+			array_keys($connection_user_counts),
+			array_keys($error_user_counts)
+		)));
+		$users = $this->getAnonymousIdentityUsers($user_ids, $connection_user_counts, $error_user_counts);
+
+		$this->output->modal($this->modal()->anonymousIdentity(
+			$identity_type,
+			(string)$identity_value,
+			$connections,
+			$users,
+			$errors
+		));
+		$this->hash->set(-1);
+		$this->hash->silent();
+
+		return true;
+	}
+
+	/** Return matching connection records from both the live and archive databases. */
+	private function getAnonymousIdentityConnections(string $identity_type, string $identity_value): array
+	{
+		$column = [
+			"anonymous_fingerprint" => "fingerprint",
+			"anonymous_ip" => "ip",
+			"connection_id" => "connection_id",
+		][$identity_type];
+		$connections_by_id = [];
+
+		foreach(["app" => "Current", "log" => "Archive"] as $db => $storage){
+			$connections = $this->sql->select([
+				"db" => $db,
+				"table" => "connection",
+				"columns" => "*",
+				"where" => [$column => $identity_value],
+				"include_meta" => true,
+				"include_removed" => true,
+			]) ?: [];
+			if($connections && !str::isNumericArray($connections)){
+				$connections = [$connections];
+			}
+			foreach($connections as $connection){
+				$connection_id = $connection['connection_id'] ?? NULL;
+				if(!$connection_id || isset($connections_by_id[$connection_id])){
+					continue;
+				}
+				$connection['_storage'] = $storage;
+				$connections_by_id[$connection_id] = $connection;
+			}
+		}
+
+		$connections = array_values($connections_by_id);
+		usort($connections, static function(array $a, array $b): int{
+			$a_time = $a['created'] ?? $a['opened'] ?? "";
+			$b_time = $b['created'] ?? $b['opened'] ?? "";
+			return strcmp((string)$b_time, (string)$a_time);
+		});
+
+		return $connections;
+	}
+
+	/**
+	 * Aggregate errors by type and route, keeping user associations for the Users tab.
+	 * Connection IDs are chunked to keep the generated IN clauses bounded.
+	 */
+	private function getAnonymousIdentityErrorSummary(array $connection_ids, array &$user_counts): array
+	{
+		$summaries = [];
+		foreach(array_chunk($connection_ids, 500) as $connection_id_chunk){
+			$rows = $this->sql->select([
+				"table" => "error_log",
+				"columns" => [
+					"title",
+					"rel_table",
+					"action",
+					"created_by",
+					"Errors" => ["count", "error_log_id"],
+					"FirstSeen" => ["min", "created"],
+					"LastSeen" => ["max", "created"],
+				],
+				"where" => [["connection_id", "IN", $connection_id_chunk]],
+			]) ?: [];
+			if($rows && !str::isNumericArray($rows)){
+				$rows = [$rows];
+			}
+
+			foreach($rows as $row){
+				$errors = (int)$row['Errors'];
+				if($row['created_by'] ?? NULL){
+					$user_id = $row['created_by'];
+					$user_counts[$user_id] = ($user_counts[$user_id] ?? 0) + $errors;
+				}
+				$key = md5((string)$row['title'] . "\0" . (string)$row['rel_table'] . "\0" . (string)$row['action']);
+				if(!isset($summaries[$key])){
+					$summaries[$key] = [
+						"title" => $row['title'] ?? NULL,
+						"rel_table" => $row['rel_table'] ?? NULL,
+						"action" => $row['action'] ?? NULL,
+						"Errors" => 0,
+						"FirstSeen" => $row['FirstSeen'] ?? NULL,
+						"LastSeen" => $row['LastSeen'] ?? NULL,
+					];
+				}
+				$summaries[$key]['Errors'] += $errors;
+				if(!$summaries[$key]['FirstSeen'] || ($row['FirstSeen'] && $row['FirstSeen'] < $summaries[$key]['FirstSeen'])){
+					$summaries[$key]['FirstSeen'] = $row['FirstSeen'];
+				}
+				if(!$summaries[$key]['LastSeen'] || ($row['LastSeen'] && $row['LastSeen'] > $summaries[$key]['LastSeen'])){
+					$summaries[$key]['LastSeen'] = $row['LastSeen'];
+				}
+			}
+		}
+
+		$summaries = array_values($summaries);
+		usort($summaries, static fn(array $a, array $b): int => $b['Errors'] <=> $a['Errors']);
+
+		return $summaries;
+	}
+
+	private function getAnonymousIdentityUsers(array $user_ids, array $connection_counts, array $error_counts): array
+	{
+		if(!$user_ids){
+			return [];
+		}
+
+		$users = $this->sql->select([
+			"table" => "user",
+			"columns" => ["user_id", "first_name", "last_name", "email"],
+			"where" => [["user_id", "IN", $user_ids]],
+			"include_removed" => true,
+		]) ?: [];
+		if($users && !str::isNumericArray($users)){
+			$users = [$users];
+		}
+		$users_by_id = array_column($users, NULL, "user_id");
+
+		$results = [];
+		foreach($user_ids as $user_id){
+			$user = $users_by_id[$user_id] ?? ["user_id" => $user_id];
+			$user['connection_count'] = (int)($connection_counts[$user_id] ?? 0);
+			$user['error_count'] = (int)($error_counts[$user_id] ?? 0);
+			$results[] = $user;
+		}
+		usort($results, static function(array $a, array $b): int{
+			$a_name = trim(($a['first_name'] ?? "") . " " . ($a['last_name'] ?? ""));
+			$b_name = trim(($b['first_name'] ?? "") . " " . ($b['last_name'] ?? ""));
+			return strcasecmp($a_name ?: (string)$a['user_id'], $b_name ?: (string)$b['user_id']);
+		});
+
+		return $results;
 	}
 
 	private function getErrorsRequest(array $vars): array

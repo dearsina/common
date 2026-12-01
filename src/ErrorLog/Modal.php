@@ -7,12 +7,252 @@ namespace App\Common\ErrorLog;
 use App\Common\str;
 use App\UI\Form\Form;
 use App\UI\Icon;
+use App\UI\Table;
 
 /**
  * Class Modal
  * @package App\Common\ErrorLog
  */
 class Modal extends \App\Common\Prototype {
+	public function anonymousIdentity(string $identity_type, string $identity_value, array $connections, array $users, array $errors): string
+	{
+		$label = $this->anonymousIdentityLabel($identity_type, $identity_value);
+		$tabs = [
+			$this->anonymousAssociationsTab($identity_type, $connections, $users),
+			$this->anonymousUsersTab($users),
+			$this->anonymousErrorsTab($identity_type, $identity_value, $errors),
+		];
+
+		$modal = new \App\UI\Modal\Modal([
+			"size" => "xl",
+			"class" => "modal-tab",
+			"icon" => Icon::get("error"),
+			"header" => "Anonymous identity: " . htmlspecialchars($label, ENT_QUOTES, "UTF-8"),
+			"tabs" => ["tabs" => $tabs],
+			"footer" => ["button" => ["close_md"]],
+			"dismissible" => true,
+			"draggable" => true,
+			"resizable" => true,
+		]);
+
+		return $modal->getHTML();
+	}
+
+	private function anonymousAssociationsTab(string $identity_type, array $connections, array $users): array
+	{
+		if($identity_type == "connection_id"){
+			return [
+				"id" => "anonymous-identity-connections",
+				"header" => "Connection details",
+				"body" => ["html" => $this->anonymousConnectionTable($connections, $users)],
+			];
+		}
+
+		$is_ip = $identity_type == "anonymous_ip";
+		$related_column = $is_ip ? "fingerprint" : "ip";
+		$related_type = $is_ip ? "anonymous_fingerprint" : "anonymous_ip";
+		$related_title = $is_ip ? "Fingerprint" : "IP address";
+		$groups = [];
+		foreach($connections as $connection){
+			$value = $connection[$related_column] ?? NULL;
+			if($value === NULL || $value === ""){
+				continue;
+			}
+			$key = (string)$value;
+			if(!isset($groups[$key])){
+				$groups[$key] = [
+					"connections" => 0,
+					"users" => [],
+					"first_seen" => NULL,
+					"last_seen" => NULL,
+				];
+			}
+			$groups[$key]['connections']++;
+			if($connection['user_id'] ?? NULL){
+				$groups[$key]['users'][$connection['user_id']] = true;
+			}
+			$seen = $connection['created'] ?? $connection['opened'] ?? NULL;
+			if($seen && (!$groups[$key]['first_seen'] || $seen < $groups[$key]['first_seen'])){
+				$groups[$key]['first_seen'] = $seen;
+			}
+			if($seen && (!$groups[$key]['last_seen'] || $seen > $groups[$key]['last_seen'])){
+				$groups[$key]['last_seen'] = $seen;
+			}
+		}
+
+		$rows = [];
+		foreach($groups as $value => $group){
+			$rows[] = [
+				$related_title => [
+					"html" => str::monospace(htmlspecialchars($value, ENT_QUOTES, "UTF-8")),
+					"hash" => $this->anonymousIdentityHash($related_type, $value),
+				],
+				"Connections" => str::number($group['connections']),
+				"Users" => str::number(count($group['users'])),
+				"First seen" => $this->anonymousDate($group['first_seen']),
+				"Last seen" => $this->anonymousDate($group['last_seen']),
+			];
+		}
+		usort($rows, static function(array $a, array $b) use ($related_title): int{
+			return strcasecmp(strip_tags((string)$a[$related_title]['html']), strip_tags((string)$b[$related_title]['html']));
+		});
+
+		return [
+			"id" => "anonymous-identity-associations",
+			"header" => $is_ip ? "Fingerprints" : "IP addresses",
+			"body" => [
+				"html" => $rows
+					? Table::generate($rows)
+					: $this->anonymousEmpty("No associated " . ($is_ip ? "fingerprints" : "IP addresses") . " were recorded."),
+			],
+		];
+	}
+
+	private function anonymousConnectionTable(array $connections, array $users): string
+	{
+		if(!$connections){
+			return $this->anonymousEmpty("No connection record was found. Errors may remain after connection history has been archived or removed.");
+		}
+
+		$users_by_id = array_column($users, NULL, "user_id");
+		$rows = [];
+		foreach($connections as $connection){
+			$user_id = $connection['user_id'] ?? NULL;
+			$user = $users_by_id[$user_id] ?? NULL;
+			$user_name = trim(($user['first_name'] ?? "") . " " . ($user['last_name'] ?? ""));
+			$rows[] = [
+				"Connection" => str::monospace(htmlspecialchars((string)$connection['connection_id'], ENT_QUOTES, "UTF-8")),
+				"IP address" => $this->anonymousIdentityCell("anonymous_ip", $connection['ip'] ?? NULL),
+				"Fingerprint" => $this->anonymousIdentityCell("anonymous_fingerprint", $connection['fingerprint'] ?? NULL),
+				"User" => $user_id ? [
+					"html" => htmlspecialchars($user_name ?: ($user['email'] ?? $user_id), ENT_QUOTES, "UTF-8"),
+					"hash" => ["rel_table" => "user", "rel_id" => $user_id, "action" => "edit"],
+				] : "-",
+				"Session" => str::monospace(htmlspecialchars((string)($connection['session_id'] ?? "-"), ENT_QUOTES, "UTF-8")),
+				"Opened" => $this->anonymousDate($connection['opened'] ?? $connection['created'] ?? NULL),
+				"Closed" => $this->anonymousDate($connection['closed'] ?? NULL),
+				"Source" => htmlspecialchars((string)($connection['_storage'] ?? "-"), ENT_QUOTES, "UTF-8"),
+			];
+		}
+
+		return Table::generate($rows);
+	}
+
+	private function anonymousUsersTab(array $users): array
+	{
+		$rows = [];
+		foreach($users as $user){
+			$user_id = $user['user_id'];
+			$name = trim(($user['first_name'] ?? "") . " " . ($user['last_name'] ?? ""));
+			$rows[] = [
+				"User" => [
+					"html" => htmlspecialchars($name ?: "User " . substr($user_id, 0, 8), ENT_QUOTES, "UTF-8"),
+					"hash" => ["rel_table" => "user", "rel_id" => $user_id, "action" => "edit"],
+				],
+				"Email" => htmlspecialchars((string)($user['email'] ?? "-"), ENT_QUOTES, "UTF-8"),
+				"User ID" => str::monospace(htmlspecialchars($user_id, ENT_QUOTES, "UTF-8")),
+				"Connections" => str::number((int)$user['connection_count']),
+				"Errors" => str::number((int)$user['error_count']),
+			];
+		}
+
+		return [
+			"id" => "anonymous-identity-users",
+			"header" => "Users",
+			"body" => [
+				"html" => $rows
+					? Table::generate($rows)
+					: $this->anonymousEmpty("This identity has not been associated with a known user."),
+			],
+		];
+	}
+
+	private function anonymousErrorsTab(string $identity_type, string $identity_value, array $errors): array
+	{
+		$rows = [];
+		foreach($errors as $error){
+			$base_vars = [$identity_type => rawurlencode($identity_value)];
+			$type_vars = array_merge($base_vars, ["title" => $error['title'] === NULL ? "NULL" : rawurlencode((string)$error['title'])]);
+			$route_vars = array_merge($base_vars, [
+				"rel_table" => $error['rel_table'] === NULL ? "NULL" : rawurlencode((string)$error['rel_table']),
+				"action" => $error['action'] === NULL ? "NULL" : rawurlencode((string)$error['action']),
+			]);
+			$all_vars = array_merge($type_vars, $route_vars);
+			$route = trim((string)$error['rel_table'] . "/" . (string)$error['action'], "/") ?: "(None)";
+			$rows[] = [
+				"Error" => [
+					"html" => htmlspecialchars((string)($error['title'] ?: "(None)"), ENT_QUOTES, "UTF-8"),
+					"hash" => ["rel_table" => "error_log", "action" => "all", "vars" => $type_vars],
+				],
+				"Route" => [
+					"html" => str::monospace(htmlspecialchars($route, ENT_QUOTES, "UTF-8")),
+					"hash" => ["rel_table" => "error_log", "action" => "all", "vars" => $route_vars],
+				],
+				"Errors" => [
+					"html" => str::number((int)$error['Errors']),
+					"hash" => ["rel_table" => "error_log", "action" => "all", "vars" => $all_vars],
+				],
+				"First seen" => $this->anonymousDate($error['FirstSeen'] ?? NULL),
+				"Last seen" => $this->anonymousDate($error['LastSeen'] ?? NULL),
+			];
+		}
+
+		return [
+			"id" => "anonymous-identity-errors",
+			"header" => "Errors",
+			"body" => [
+				"html" => $rows
+					? Table::generate($rows)
+					: $this->anonymousEmpty("No errors are associated with this identity."),
+			],
+		];
+	}
+
+	private function anonymousIdentityCell(string $identity_type, $identity_value)
+	{
+		if($identity_value === NULL || $identity_value === ""){
+			return "-";
+		}
+
+		return [
+			"html" => str::monospace(htmlspecialchars((string)$identity_value, ENT_QUOTES, "UTF-8")),
+			"hash" => $this->anonymousIdentityHash($identity_type, (string)$identity_value),
+		];
+	}
+
+	private function anonymousIdentityHash(string $identity_type, string $identity_value): array
+	{
+		return [
+			"rel_table" => "error_log",
+			"action" => "anonymousIdentity",
+			"vars" => [
+				"identity_type" => $identity_type,
+				"identity_value" => rawurlencode($identity_value),
+			],
+		];
+	}
+
+	private function anonymousIdentityLabel(string $identity_type, string $identity_value): string
+	{
+		$prefix = [
+			"anonymous_fingerprint" => "FP",
+			"anonymous_ip" => "IP",
+			"connection_id" => "CO",
+		][$identity_type] ?? "ID";
+
+		return "{$prefix} {$identity_value}";
+	}
+
+	private function anonymousDate($date): string
+	{
+		return $date ? str::localDateTime((string)$date, "H:i:s, j M Y") : "-";
+	}
+
+	private function anonymousEmpty(string $message): string
+	{
+		return '<p class="text-silent text-italic">' . htmlspecialchars($message, ENT_QUOTES, "UTF-8") . '</p>';
+	}
+
 	public function message(array $error): string
 	{
 		$modal = new \App\UI\Modal\Modal([
