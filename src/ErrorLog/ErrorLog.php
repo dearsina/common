@@ -1177,16 +1177,26 @@ class ErrorLog extends Prototype {
 				$error['connection_id'] ?? NULL
 			);
 			$user_label = $anonymous_identity['label'];
-			$user_hash = [
-				"rel_table" => "error_log",
-				"action" => $error['resolved'] ? "resolved" : "unresolved",
-				"vars" => [
-					"created_by" => "NULL",
-					$anonymous_identity['filter'] => $anonymous_identity['value'] === NULL
-						? "NULL"
-						: rawurlencode((string)$anonymous_identity['value']),
-				],
-			];
+			if($anonymous_identity['value'] !== NULL && $anonymous_identity['value'] !== ""){
+				$user_hash = [
+					"rel_table" => "error_log",
+					"action" => "anonymousIdentity",
+					"vars" => [
+						"identity_type" => $anonymous_identity['filter'],
+						"identity_value" => rawurlencode((string)$anonymous_identity['value']),
+					],
+				];
+			}
+			else {
+				$user_hash = [
+					"rel_table" => "error_log",
+					"action" => $error['resolved'] ? "resolved" : "unresolved",
+					"vars" => [
+						"created_by" => "NULL",
+						$anonymous_identity['filter'] => "NULL",
+					],
+				];
+			}
 		}
 		$row['User'] = [
 			"sm" => 1,
