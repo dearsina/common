@@ -6,6 +6,7 @@ namespace App\Common\ErrorLog;
 
 use App\Common\str;
 use App\UI\Form\Form;
+use App\UI\Grid;
 use App\UI\Icon;
 use App\UI\Table;
 
@@ -69,7 +70,7 @@ class Modal extends \App\Common\Prototype {
 					continue;
 				}
 				$rows[] = [
-					"Detail" => htmlspecialchars(str::title((string)$key, false, true), ENT_QUOTES, "UTF-8"),
+					"Detail" => htmlspecialchars($this->anonymousDetailLabel((string)$key), ENT_QUOTES, "UTF-8"),
 					"Value" => $this->anonymousIpDetailValue((string)$key, $value),
 				];
 			}
@@ -102,8 +103,12 @@ class Modal extends \App\Common\Prototype {
 
 	private function anonymousIpDetailValue(string $key, $value): string
 	{
-		if(is_array($value) || is_object($value)){
-			$value = json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+		$decoded = NULL;
+		$is_object = false;
+		if($this->decodeAnonymousJson($value, $decoded, $is_object)){
+			return $is_object
+				? $this->anonymousJsonObject($decoded)
+				: $this->anonymousJsonList($decoded);
 		}
 		if(is_bool($value)){
 			return $value ? "Yes" : "No";
@@ -117,6 +122,149 @@ class Modal extends \App\Common\Prototype {
 		}
 
 		return $value;
+	}
+
+	private function decodeAnonymousJson($value, &$decoded, bool &$is_object): bool
+	{
+		if(is_object($value)){
+			$decoded = (array)$value;
+			$is_object = true;
+			return true;
+		}
+		if(is_array($value)){
+			$decoded = $value;
+			$is_object = !array_is_list($value);
+			return true;
+		}
+		if(!is_string($value)){
+			return false;
+		}
+
+		$json = trim($value);
+		if(!$json || !in_array($json[0], ["[", "{"], true)){
+			return false;
+		}
+		try {
+			$json_value = json_decode($json, false, 512, JSON_THROW_ON_ERROR);
+		}
+		catch(\JsonException $e){
+			return false;
+		}
+		if(is_object($json_value)){
+			$decoded = (array)$json_value;
+			$is_object = true;
+			return true;
+		}
+		if(!is_array($json_value)){
+			return false;
+		}
+		$decoded = $json_value;
+		$is_object = false;
+
+		return true;
+	}
+
+	/** Render a JSON object as compact key/value rows. */
+	private function anonymousJsonObject(array $object): string
+	{
+		if(!$object){
+			return '<span class="text-silent text-italic">(Empty object)</span>';
+		}
+
+		$rows = [];
+		foreach($object as $key => $value){
+			$rows[$this->anonymousDetailLabel((string)$key)] = $this->anonymousJsonNestedValue((string)$key, $value);
+		}
+
+		return '<div class="small">' . Grid::generateRows([
+			"rows" => $rows,
+			"breakpoint" => false,
+			"split" => false,
+		]) . '</div>';
+	}
+
+	/** Render a JSON list as a small table, using object keys as columns where possible. */
+	private function anonymousJsonList(array $list): string
+	{
+		if(!$list){
+			return '<span class="text-silent text-italic">(Empty list)</span>';
+		}
+
+		$normalised = [];
+		$columns = [];
+		foreach($list as $item){
+			if(is_object($item)){
+				$item = (array)$item;
+			}
+			if(!is_array($item)){
+				$item = ["value" => $item];
+			}
+			$normalised[] = $item;
+			foreach(array_keys($item) as $column){
+				$columns[(string)$column] = true;
+			}
+		}
+
+		$rows = [];
+		foreach($normalised as $item){
+			$row = [];
+			foreach(array_keys($columns) as $column){
+				$row[$this->anonymousDetailLabel($column)] = array_key_exists($column, $item)
+					? $this->anonymousJsonNestedValue($column, $item[$column])
+					: "-";
+			}
+			$rows[] = $row;
+		}
+
+		return '<div class="small">' . Table::generate($rows, [
+			"class" => ["table-sm"],
+			"sortable" => false,
+		]) . '</div>';
+	}
+
+	private function anonymousJsonNestedValue(string $key, $value): string
+	{
+		$decoded = NULL;
+		$is_object = false;
+		if($this->decodeAnonymousJson($value, $decoded, $is_object)){
+			return $is_object
+				? $this->anonymousJsonObject($decoded)
+				: $this->anonymousJsonList($decoded);
+		}
+		if($value === NULL || $value === ""){
+			return "-";
+		}
+		if(is_bool($value)){
+			return $value ? "Yes" : "No";
+		}
+		$value = htmlspecialchars((string)$value, ENT_QUOTES, "UTF-8");
+		if(in_array($key, ["ip", "latitude", "longitude", "asn", "route"], true)){
+			return str::monospace($value);
+		}
+
+		return $value;
+	}
+
+	/** Use one label formatter for the main details and all nested JSON tables. */
+	private function anonymousDetailLabel(string $key): string
+	{
+		$label = str::title($key);
+		$acronyms = [
+			"Ip" => "IP",
+			"Id" => "ID",
+			"Asn" => "ASN",
+			"Isp" => "ISP",
+			"Mcc" => "MCC",
+			"Mnc" => "MNC",
+			"Eu" => "EU",
+			"Url" => "URL",
+			"Utc" => "UTC",
+		];
+
+		return preg_replace_callback('/\b(' . implode('|', array_keys($acronyms)) . ')\b/',
+			static fn(array $match): string => $acronyms[$match[1]],
+			$label
+		);
 	}
 
 	private function anonymousAssociationsTab(string $identity_type, array $connections, array $users): array
