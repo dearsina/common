@@ -136,7 +136,7 @@ class Export extends Common {
 
 	public function deleteTmpFile(): void
 	{
-		exec("rm {$this->tmp_file}");
+		is_string($this->tmp_file) && @unlink($this->tmp_file);
 	}
 
 	/**

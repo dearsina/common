@@ -235,7 +235,7 @@ class Convert {
 		$converted_tmp_name = $xfa->convert($file['tmp_name'] . ".pdf");
 
 		# Remove the original file
-		exec("rm {$file['tmp_name']}");
+		is_string($file['tmp_name']) && @unlink($file['tmp_name']);
 
 		# Save the new file
 		$file['tmp_name'] = $converted_tmp_name;
@@ -283,11 +283,11 @@ class Convert {
 		// If the command has an output (that's bad news)
 
 		# Remove the original HEIC
-		exec("rm {$file['tmp_name']}");
+		is_string($file['tmp_name']) && @unlink($file['tmp_name']);
 
 		# Return the last bit of the output, which is generally the error message
 		if(is_array($output) && array_filter($output)){
-			exec("rm {$original['tmp_name']}");
+			is_string($original['tmp_name']) && @unlink($original['tmp_name']);
 			// Remove the original also
 
 			Log::getInstance()->error([
@@ -357,7 +357,7 @@ class Convert {
 		}
 
 		# Remove the original image
-		exec("rm {$file['tmp_name']}");
+		is_string($file['tmp_name']) && @unlink($file['tmp_name']);
 
 		# Add the pdf suffix to the tmp name (to reflect the conversion to PDF)
 		$file['tmp_name'] .= ".pdf";
@@ -512,7 +512,7 @@ class Convert {
 		}
 
 		# Remove the original webp file
-		exec("rm {$file['tmp_name']}");
+		is_string($file['tmp_name']) && @unlink($file['tmp_name']);
 
 		# Add the jpg suffix to the tmp name (to reflect the conversion to PNG)
 		$file['tmp_name'] .= ".{$ext}";
@@ -609,7 +609,7 @@ class Convert {
 			//Image has more than 300 unique colours
 
 			# Get Saturation levels (returns a number between 0 and 1), the higher the number the more saturation
-			$saturation = shell_exec("magick {$filename} -colorspace HCL -format %[fx:maxima.g] info:");
+			$saturation = shell_exec("magick " . escapeshellarg($filename) . " -colorspace HCL -format %[fx:maxima.g] info:");
 			// Faffy, but the best way I've seen so far
 			// @link https://legacy.imagemagick.org/discourse-server/viewtopic.php?t=34020
 			/**
@@ -752,7 +752,7 @@ class Convert {
 		}
 
 		# Remove the input tmp file
-		exec("rm {$file['tmp_name']}");
+		is_string($file['tmp_name']) && @unlink($file['tmp_name']);
 
 		# Rename the output tmp file to the input tmp file
 		rename("{$file['tmp_name']}-{$max_points}", $file['tmp_name']);
@@ -814,7 +814,7 @@ class Convert {
 		shell_exec($cmd);
 
 		# Remove the original PDF
-		exec("rm {$file['tmp_name']}");
+		is_string($file['tmp_name']) && @unlink($file['tmp_name']);
 
 		# Add the pdftoppm suffix (to reflect the conversion to JPG)
 		$file['tmp_name'] .= '-1.jpg';
@@ -973,7 +973,7 @@ class Convert {
 	public static function convertWoffToTtf(string $path): ?string
 	{
 		# Convert the WOFF2 file to TTF so that it can be read by the fc-list command
-		$cmd = "woff2_decompress {$path} 2>&1";
+		$cmd = "woff2_decompress " . escapeshellarg($path) . " 2>&1";
 		if(shell_exec($cmd)){
 			return NULL;
 		}

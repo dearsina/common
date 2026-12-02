@@ -4197,7 +4197,7 @@ EOF;
 
 		# Clear the temporary file if one was used
 		if($tmp_name){
-			exec("rm {$tmp_name}");
+			is_string($tmp_name) && @unlink($tmp_name);
 		}
 
 		return $rows;
