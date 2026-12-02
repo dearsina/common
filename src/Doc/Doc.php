@@ -41,7 +41,7 @@ class Doc extends \App\Common\Prototype {
 		}
 
 		# Confusingly, will return 2 if there is NO password, and 0, if there IS one
-		$output = (int)trim(shell_exec("qpdf --requires-password \"{$file['tmp_name']}\" ; echo \$?"));
+		$output = (int)trim(shell_exec("qpdf --requires-password " . escapeshellarg($file['tmp_name']) . " ; echo \$?"));
 
 		return $output === 0;
 		// Returns TRUE if the file is password protected
@@ -70,10 +70,9 @@ class Doc extends \App\Common\Prototype {
 	public static function decryptPassword(array $file, string $password): ?string
 	{
 		# Escape double quotation marks
-		$password = str_replace('"', '\\"', $password);
 
 		# The command to run
-		$command = "qpdf --password=\"{$password}\" --decrypt --replace-input {$file['tmp_name']} 2>&1";
+		$command = "qpdf --password=" . escapeshellarg((string)$password) . " --decrypt --replace-input " . escapeshellarg($file['tmp_name']) . " 2>&1";
 
 		# If the command has an output (that's bad news)
 		$output = shell_exec($command);
@@ -103,7 +102,7 @@ class Doc extends \App\Common\Prototype {
 		}
 
 		# Confusingly, will return 2 if there is NO password, and 0, if there IS one
-		$output = shell_exec("qpdf --show-encryption {$file['tmp_name']} 2>&1");
+		$output = shell_exec("qpdf --show-encryption " . escapeshellarg($file['tmp_name']) . " 2>&1");
 
 		if($output == "File is not encrypted"){
 			return false;
