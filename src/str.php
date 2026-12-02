@@ -4197,7 +4197,7 @@ EOF;
 
 		# Clear the temporary file if one was used
 		if($tmp_name){
-			unlink($tmp_name);
+			is_string($tmp_name) && @unlink($tmp_name);
 		}
 
 		return $rows;
@@ -6875,10 +6875,10 @@ LATEX;
 		file_put_contents("{$filename}.tex", $latex);
 
 		# Compile LaTeX to PDF
-		str::exec("/usr/bin/pdflatex -no-shell-escape -output-directory=" . escapeshellarg(dirname($filename)) . " " . escapeshellarg("{$filename}.tex") . " 2>&1", $output);
+		str::exec("cd /var/www/tmp && /usr/bin/pdflatex --shell-escape {$filename}.tex 2>&1", $output);
 
 		# Convert PDF to PNG
-		str::exec("convert -density 300 -trim " . escapeshellarg("{$filename}.pdf") . " " . escapeshellarg("{$filename}.png") . " 2>&1", $output);
+		str::exec("convert -density 300 -trim {$filename}.pdf {$filename}.png 2>&1", $output);
 
 		# Read PNG file
 		$png = file_get_contents("{$filename}.png");
