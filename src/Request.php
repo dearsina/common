@@ -622,6 +622,17 @@ class Request {
 
 		}
 
+		# Worker and static methods can only be run from the CLI
+		if(!str::runFromCLI() && !$this->methodIsWebCallable($classInstance, $method)){
+			if(str::isDev()){
+				unset($a['vars']);
+				throw new \Exception("The <code>" . htmlentities(str::generate_uri($a)) . "</code> method cannot be called from the web.");
+			}
+			else {
+				throw new \Exception("The requested resource was not found.", 404);
+			}
+		}
+
 		# Make the subdomain variable global
 		if($subdomain != "app"){
 			$sd = $subdomain;
@@ -636,6 +647,42 @@ class Request {
 			"rel_id" => $rel_id,
 			"vars" => $vars,
 		])){
+			return false;
+		}
+
+		return true;
+	}
+
+	/**
+	 * Checks whether a method may be invoked by a web (non-CLI) request.
+	 *
+	 * Methods ending in "Worker" are meant to be run in the background
+	 * via the CLI (Process), and static methods are never request handlers,
+	 * so neither may be called directly from the web.
+	 *
+	 * The declared method name is read via reflection, because PHP method
+	 * names are case-insensitive: an action like "sendemailworker" would
+	 * otherwise still resolve to sendEmailWorker().
+	 *
+	 * @param object $classInstance
+	 * @param string $method
+	 *
+	 * @return bool
+	 */
+	private function methodIsWebCallable(object $classInstance, string $method): bool
+	{
+		try {
+			$reflection = new \ReflectionMethod($classInstance, $method);
+		}
+		catch(\ReflectionException) {
+			return false;
+		}
+
+		if($reflection->isStatic()){
+			return false;
+		}
+
+		if(str_ends_with(strtolower($reflection->getName()), "worker")){
 			return false;
 		}
 
