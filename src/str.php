@@ -1513,6 +1513,91 @@ class str {
 	}
 
 	/**
+	 * Fetches a user-supplied HTTPS URL without allowing access to local,
+	 * private, link-local, or otherwise reserved network addresses.
+	 *
+	 * DNS is resolved and validated before the request, then cURL is pinned to
+	 * the checked address to prevent DNS rebinding. Redirects are disabled.
+	 *
+	 * @param string     $url           The URL to fetch.
+	 * @param array|null $allowed_hosts Optional exact hostname allowlist.
+	 * @param int        $max_bytes     Maximum response size in bytes.
+	 *
+	 * @return string|null The response body for a successful 2xx response, or NULL when the URL or response is unsafe.
+	 */
+	public static function safeFetchUrl(string $url, ?array $allowed_hosts = NULL, int $max_bytes = 5242880): ?string
+	{
+		$parts = parse_url($url);
+		if(!$parts
+			|| strtolower((string)($parts['scheme'] ?? '')) !== 'https'
+			|| empty($parts['host'])
+			|| isset($parts['user'])
+			|| isset($parts['pass'])
+			|| (int)($parts['port'] ?? 443) !== 443
+			|| $max_bytes < 1){
+			return NULL;
+		}
+
+		$host = strtolower(rtrim((string)$parts['host'], '.'));
+		if($host === '' || $host !== strtolower((string)$parts['host'])){
+			return NULL;
+		}
+		if($allowed_hosts !== NULL
+			&& !in_array($host, array_map(static fn($allowed_host) => strtolower(rtrim((string)$allowed_host, '.')), $allowed_hosts), true)){
+			return NULL;
+		}
+
+		$ips = [];
+		foreach((@dns_get_record($host, DNS_A | DNS_AAAA) ?: []) as $record){
+			if($ip = $record['ip'] ?? $record['ipv6'] ?? NULL){
+				$ips[] = $ip;
+			}
+		}
+		$ips = array_values(array_unique($ips));
+		if(!$ips){
+			return NULL;
+		}
+		foreach($ips as $ip){
+			if(!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_GLOBAL_RANGE)){
+				return NULL;
+			}
+		}
+
+		$pin = str_contains($ips[0], ':') ? "[{$ips[0]}]" : $ips[0];
+		if(!function_exists('curl_init')){
+			return NULL;
+		}
+
+		$ch = curl_init();
+		if($ch === false){
+			return NULL;
+		}
+
+		curl_setopt_array($ch, [
+			CURLOPT_URL => $url,
+			CURLOPT_RETURNTRANSFER => true,
+			CURLOPT_FOLLOWLOCATION => false,
+			CURLOPT_MAXREDIRS => 0,
+			CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
+			CURLOPT_RESOLVE => ["{$host}:443:{$pin}"],
+			CURLOPT_CONNECTTIMEOUT => 5,
+			CURLOPT_TIMEOUT => 15,
+			CURLOPT_NOPROGRESS => false,
+			CURLOPT_XFERINFOFUNCTION => static fn($handle, $download_total, $downloaded) => $downloaded > $max_bytes ? 1 : 0,
+		]);
+		$body = curl_exec($ch);
+		$code = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+		curl_close($ch);
+
+		return is_string($body)
+			&& strlen($body) <= $max_bytes
+			&& $code >= 200
+			&& $code < 300
+			? $body
+			: NULL;
+	}
+
+	/**
 	 * Formats strings and ensures that they won't break SQL.
 	 * If a string is not a float, int, or string,
 	 * it will be outright rejected.
