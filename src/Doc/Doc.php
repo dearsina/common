@@ -1162,12 +1162,16 @@ class Doc extends \App\Common\Prototype {
 	 */
 	public static function convertToVector(array &$file, bool $bw = true): void
 	{
+		# IR-20261203: tmp_name can come from the browser, so never put it in a shell command unescaped
+		$input = escapeshellarg((string)$file['tmp_name']);
+		$output_file = escapeshellarg($file['tmp_name'] . ".svg");
+
 		if($bw){
-			$cmd = "/home/sina/.cargo/bin/vtracer --colormode bw --filter_speckle 10 --mode polygon --segment_length 10 --input {$file['tmp_name']} --output {$file['tmp_name']}.svg";
+			$cmd = "/home/sina/.cargo/bin/vtracer --colormode bw --filter_speckle 10 --mode polygon --segment_length 10 --input {$input} --output {$output_file}";
 		}
 
 		else {
-			$cmd = "/home/sina/.cargo/bin/vtracer --filter_speckle 10 --mode polygon --segment_length 10 --input {$file['tmp_name']} --output {$file['tmp_name']}.svg";
+			$cmd = "/home/sina/.cargo/bin/vtracer --filter_speckle 10 --mode polygon --segment_length 10 --input {$input} --output {$output_file}";
 		}
 
 		exec($cmd, $output, $return_var);
@@ -1217,7 +1221,8 @@ class Doc extends \App\Common\Prototype {
 	 */
 	public static function getMeanLightness(array $file, \Imagick $imagick): float
 	{
-		$cmd = "identify -format '%[mean]' {$file['tmp_name']}";
+		# IR-20261203: escape the file name
+		$cmd = "identify -format '%[mean]' " . escapeshellarg((string)$file['tmp_name']);
 		$lightness = shell_exec($cmd);
 		return $lightness / $imagick->getQuantum();
 	}
@@ -1232,7 +1237,8 @@ class Doc extends \App\Common\Prototype {
 	 */
 	public static function hasTransparency(array $file): bool
 	{
-		$cmd = "identify -format '%A' {$file['tmp_name']}";
+		# IR-20261203: escape the file name
+		$cmd = "identify -format '%A' " . escapeshellarg((string)$file['tmp_name']);
 		return shell_exec($cmd) == "Blend";
 	}
 
@@ -1302,7 +1308,10 @@ class Doc extends \App\Common\Prototype {
 		$im->destroy();
 
 		# Make transparent
-		$cmd = "convert {$file['tmp_name']} -fuzz 2% -transparent white {$file['tmp_name']}.transparent && mv {$file['tmp_name']}.transparent {$file['tmp_name']}";
+		# IR-20261203: escape the file names
+		$source = escapeshellarg((string)$file['tmp_name']);
+		$transparent = escapeshellarg($file['tmp_name'] . ".transparent");
+		$cmd = "convert {$source} -fuzz 2% -transparent white {$transparent} && mv {$transparent} {$source}";
 		exec($cmd, $output, $return_var);
 		if($output){
 			throw new \Exception("Unable to add transparency to file {$file['tmp_name']}: " . implode("<br>", $output) . "<br> Please try again.");

@@ -62,6 +62,87 @@ class Request {
 		$this->hash = Hash::getInstance();
 		$this->output = Output::getInstance();
 		$this->pa = PA::getInstance();
+		$this->endSessionIfRevoked();
+	}
+
+	/**
+	 * Has the session's login already been checked against the user's revocation cut-off in this process?
+	 */
+	private static bool $session_revocation_checked = false;
+
+	/**
+	 * Logs out a browser session whose login predates the user's `sessions_valid_after` cut-off.
+	 *
+	 * The cut-off is set by `bin/sso-force-logout.php` (or any other forced logout). PHP sessions are
+	 * stored without a user index, so they cannot be destroyed per user from the outside; instead,
+	 * every login stamps the session with `session_authenticated_at` and each web request compares
+	 * that stamp with the user's cut-off. Sessions without a stamp (created before this check existed)
+	 * are treated as stale once a cut-off is set.
+	 *
+	 * Only the login is removed from the session; the request then continues as an anonymous one.
+	 *
+	 * @return void
+	 */
+	private function endSessionIfRevoked(): void
+	{
+		if(self::$session_revocation_checked){
+			return;
+		}
+		self::$session_revocation_checked = true;
+
+		# Background processes inherit their requester's identity and have no browser session
+		if(str::runFromCLI()){
+			return;
+		}
+
+		# Only logins held in the browser session are checked
+		if(!is_array($_SESSION ?? NULL) || !($session_user_id = $_SESSION['user_id'] ?? NULL)){
+			return;
+		}
+
+		# Until the column has been added, there is nothing to compare with
+		if(!array_key_exists("sessions_valid_after", $this->sql->getTableMetadata("user", false, true))){
+			return;
+		}
+
+		if(!$user = $this->sql->select([
+			"columns" => ["sessions_valid_after"],
+			"table" => "user",
+			"id" => $session_user_id,
+			"include_removed" => true,
+		])){
+			return;
+		}
+
+		if(!$user['sessions_valid_after']){
+			return;
+		}
+
+		$valid_after = strtotime($user['sessions_valid_after']);
+		$authenticated_at = (int)($_SESSION['session_authenticated_at'] ?? 0);
+
+		# A login in the same second as the cut-off is treated as stale, to err on the safe side
+		if($valid_after === false || $authenticated_at > $valid_after){
+			return;
+		}
+
+		foreach(["user_id", "role", "subscription_id", "session_authenticated_at"] as $var){
+			unset($_SESSION[$var]);
+
+			# Leave identities inherited from a requester (OAuth2 callbacks) alone
+			if($var == "user_id" && ($GLOBALS[$var] ?? NULL) != $session_user_id){
+				continue;
+			}
+
+			$GLOBALS[$var] = NULL;
+			unset($GLOBALS[$var]);
+		}
+
+		$this->log->warning([
+			"icon" => "power-off",
+			"title" => "Signed out",
+			"message" => "Your session has ended. Please log in again.",
+		]);
 	}
 
 	/**
@@ -859,10 +940,12 @@ class Request {
 			$_SESSION['database_calls'],
 			$_SESSION['queries'],
 			$_SESSION['query'],
-			$_SESSION['cached_queries'],
 			$_SESSION['query_timer'],
 			$_SESSION['no_cache_found'],
 		);
+
+		# Cached Info() results live in process memory, not the session (CLI processes outlive the request)
+		\App\Common\SQL\Info\Info::flushCache();
 
 		return json_encode($output, JSON_PRETTY_PRINT | JSON_NUMERIC_CHECK);
 	}

@@ -27,6 +27,9 @@ class Insert extends Common {
 		# Set the (main) table (needs to be done first)
 		$this->setTable($db, $table);
 
+		# Encrypt oauth_token secrets at rest (before Grow, so growth is sized for the ciphertext)
+		$set = $this->encryptOAuthTokenSecrets($set);
+
 		# Grow the columns of the if they don't exist / are too small for the data
 		if($grow){
 			$sql = new Grow($this->mysqli);
