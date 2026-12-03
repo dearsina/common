@@ -1311,8 +1311,14 @@ class str {
 	 */
 	static function runHeadlessChrome(): bool
 	{
+		# IR-20261202: used to compare the User-Agent with the DB password (which leaked the password into
+		# process lists and logs, and let anyone who knew it fetch raw invoice HTML). Now: a separate random
+		# token, only accepted from the server itself.
 		$headers = getallheaders();
-		return $headers['User-Agent'] == $_ENV['db_password'];
+		$ua = (string)($headers['User-Agent'] ?? "");
+		$token = (string)($_ENV['headless_chrome_ua'] ?? "");
+		$local = in_array((string)($_SERVER['REMOTE_ADDR'] ?? ""), array_filter(["127.0.0.1", "::1", $_SERVER['SERVER_ADDR'] ?? NULL, $_ENV['pro_ip'] ?? NULL, $_ENV['dev_ip'] ?? NULL]), true);
+		return $token !== "" && $local && hash_equals($token, $ua);
 	}
 
 	/**
