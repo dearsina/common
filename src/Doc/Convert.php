@@ -742,9 +742,9 @@ class Convert {
 		$max_points = $max_in * 72;
 
 		$input = escapeshellarg($file['tmp_name']);
-		$output = escapeshellarg($file['tmp_name'] . "-{$max_points}");
+		$output_file = escapeshellarg($file['tmp_name'] . "-{$max_points}");
 		$cmd = "gs " .
-			"-o {$output} " .
+			"-o {$output_file} " .
 			"-sDEVICE=pdfwrite " .
 			"-dPDFSETTINGS=/prepress " .
 			"-dCompatibilityLevel=1.4 " .
