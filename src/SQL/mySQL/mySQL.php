@@ -474,7 +474,7 @@ class mySQL extends Common {
 		unset($_SESSION['query_timer']);
 
 		$_SESSION['queries'] = [];
-		$_SESSION['cached_queries'] = []; // From the Info class
+		\App\Common\SQL\Info\Info::flushCache(); // Cached Info() results
 	}
 
 	/**

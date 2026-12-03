@@ -940,10 +940,12 @@ class Request {
 			$_SESSION['database_calls'],
 			$_SESSION['queries'],
 			$_SESSION['query'],
-			$_SESSION['cached_queries'],
 			$_SESSION['query_timer'],
 			$_SESSION['no_cache_found'],
 		);
+
+		# Cached Info() results live in process memory, not the session (CLI processes outlive the request)
+		\App\Common\SQL\Info\Info::flushCache();
 
 		return json_encode($output, JSON_PRETTY_PRINT | JSON_NUMERIC_CHECK);
 	}
