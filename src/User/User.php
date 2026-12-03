@@ -2698,6 +2698,9 @@ class User extends Prototype {
 		global $user_id;
 		$user_id = $_SESSION['user_id'];
 
+		# Stamp the login so it can be revoked by a later sessions_valid_after cut-off (see Request)
+		$_SESSION['session_authenticated_at'] = time();
+
 		# Generate the session token
 		$session_token = $this->generateSessionToken();
 
@@ -3305,6 +3308,7 @@ class User extends Prototype {
 		# Repopulate the session variables
 		$_SESSION['user_id'] = $user['user_id'];
 		$_SESSION['role'] = $user['last_role'];
+		$_SESSION['session_authenticated_at'] = time();
 
 		# Repopulate the global variables
 		global $user_id;

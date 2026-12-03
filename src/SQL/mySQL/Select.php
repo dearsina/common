@@ -164,6 +164,9 @@ class Select extends Common {
 		 * aliases using dot-notation.
 		 */
 
+		# Decrypt oauth_token.token / refresh_token (encrypted at rest), also before normalisation
+		$this->decryptOAuthTokenSecrets($results['rows'], $this->getAllColumns());
+
 		# Normalise, unless requested not to
 		if(!$flat){
 			$rows = DotNotation::normalise($results['rows']);
