@@ -1312,7 +1312,7 @@ class str {
 	static function runHeadlessChrome(): bool
 	{
 		$headers = getallheaders();
-		return $headers['User-Agent'] == $_ENV['db_password'];
+		return $headers['User-Agent'] == $_ENV['headless_chrome_ua'];
 	}
 
 	/**
