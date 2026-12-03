@@ -350,7 +350,7 @@ class Doc extends \App\Common\Prototype {
 	private static function setTextFromPdfToTextCommand(array &$file): bool
 	{
 		# Try extracting text
-		$cmd = "pdftotext -nopgbrk \"{$file['tmp_name']}\" -";
+		$cmd = "pdftotext -nopgbrk " . escapeshellarg($file['tmp_name']) . " -";
 		exec($cmd, $output, $result_code);
 		// nopgbrk means no page break, so the entire document is extracted as one long string
 		// The dash at the end means the output is sent to stdout
@@ -1162,12 +1162,14 @@ class Doc extends \App\Common\Prototype {
 	 */
 	public static function convertToVector(array &$file, bool $bw = true): void
 	{
+		$input = escapeshellarg($file['tmp_name']);
+		$output_file = escapeshellarg($file['tmp_name'] . ".svg");
 		if($bw){
-			$cmd = "/home/sina/.cargo/bin/vtracer --colormode bw --filter_speckle 10 --mode polygon --segment_length 10 --input {$file['tmp_name']} --output {$file['tmp_name']}.svg";
+			$cmd = "/home/sina/.cargo/bin/vtracer --colormode bw --filter_speckle 10 --mode polygon --segment_length 10 --input {$input} --output {$output_file}";
 		}
 
 		else {
-			$cmd = "/home/sina/.cargo/bin/vtracer --filter_speckle 10 --mode polygon --segment_length 10 --input {$file['tmp_name']} --output {$file['tmp_name']}.svg";
+			$cmd = "/home/sina/.cargo/bin/vtracer --filter_speckle 10 --mode polygon --segment_length 10 --input {$input} --output {$output_file}";
 		}
 
 		exec($cmd, $output, $return_var);
@@ -1217,7 +1219,7 @@ class Doc extends \App\Common\Prototype {
 	 */
 	public static function getMeanLightness(array $file, \Imagick $imagick): float
 	{
-		$cmd = "identify -format '%[mean]' {$file['tmp_name']}";
+		$cmd = "identify -format '%[mean]' " . escapeshellarg($file['tmp_name']);
 		$lightness = shell_exec($cmd);
 		return $lightness / $imagick->getQuantum();
 	}
@@ -1232,7 +1234,7 @@ class Doc extends \App\Common\Prototype {
 	 */
 	public static function hasTransparency(array $file): bool
 	{
-		$cmd = "identify -format '%A' {$file['tmp_name']}";
+		$cmd = "identify -format '%A' " . escapeshellarg($file['tmp_name']);
 		return shell_exec($cmd) == "Blend";
 	}
 
@@ -1302,7 +1304,9 @@ class Doc extends \App\Common\Prototype {
 		$im->destroy();
 
 		# Make transparent
-		$cmd = "convert {$file['tmp_name']} -fuzz 2% -transparent white {$file['tmp_name']}.transparent && mv {$file['tmp_name']}.transparent {$file['tmp_name']}";
+		$tmp_name = escapeshellarg($file['tmp_name']);
+		$transparent_name = escapeshellarg($file['tmp_name'] . ".transparent");
+		$cmd = "convert {$tmp_name} -fuzz 2% -transparent white {$transparent_name} && mv {$transparent_name} {$tmp_name}";
 		exec($cmd, $output, $return_var);
 		if($output){
 			throw new \Exception("Unable to add transparency to file {$file['tmp_name']}: " . implode("<br>", $output) . "<br> Please try again.");
@@ -1478,8 +1482,10 @@ class Doc extends \App\Common\Prototype {
 
 		$max_points = $max_in * 72;
 
+		$input = escapeshellarg($file['tmp_name']);
+		$output_file = escapeshellarg($file['tmp_name'] . "-{$max_points}");
 		$cmd = "gs " .
-			"-o {$file['tmp_name']}-{$max_points} " .
+			"-o {$output_file} " .
 			"-sDEVICE=pdfwrite " .
 			"-dPDFSETTINGS=/prepress " .
 			"-dCompatibilityLevel=1.4 " .
@@ -1487,7 +1493,7 @@ class Doc extends \App\Common\Prototype {
 			"-dPDFFitPage " .
 			"-dDEVICEWIDTHPOINTS={$max_points} " .
 			"-dDEVICEHEIGHTPOINTS={$max_points} " .
-			"-f {$file['tmp_name']}";
+			"-f {$input}";
 
 		if(!str::exec($cmd, $output)){
 			throw new \Exception("Unable to resize PDF file {$file['tmp_name']}: " . implode("<br>", $output) . "<br> After running <code>{$cmd}</code>. Please try again.");
