@@ -1201,12 +1201,13 @@ class Email extends Prototype {
 	protected function getEffectiveSmtpTransportSettings(): array
 	{
 		if(!$this->smtp_transport_settings){
+			# Platform emails are sent from the system mailbox (OAuth), never via platform SMTP,
+			# so only the DKIM settings (used when signing for the local mail server) apply here
 			$this->setSmtpTransportSettings([
-				"email_smtp_host" => $_ENV['email_smtp_host'],
-				"email_smtp_port" => $_ENV['email_smtp_port'],
+				"email_smtp_host" => NULL,
+				"email_smtp_port" => NULL,
 				"email_smtp_encryption" => "TLS",
 				"email_username" => $_ENV['email_username'],
-				# Platform emails are sent from the system mailbox (OAuth), so there is no platform SMTP password
 				"email_password" => NULL,
 				"disable_certificate_verification" => false,
 				"dkim_private_key_file" => $_ENV['dkim_private_key'],
