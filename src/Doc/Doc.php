@@ -11,6 +11,7 @@ use Pelago\Emogrifier\CssInliner;
  * Generic document handling methods.
  */
 class Doc extends \App\Common\Prototype {
+	private const GENERATED_TEMP_NAME_PATTERN = '/\A[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}(?:[._-][a-z0-9._-]+)?\z/i';
 
 	public const BLOCKED_UPLOAD_MIME_TYPES = [
 		'application/x-php',
@@ -24,6 +25,49 @@ class Doc extends \App\Common\Prototype {
 		'application/x-bat',
 		'application/x-dosexec',
 	];
+
+	/**
+	 * Returns the canonical path of a server-generated regular file inside an
+	 * approved temporary directory. Browser-supplied paths and unexpected
+	 * filenames are rejected.
+	 *
+	 * @param array $file File metadata containing the temporary filename.
+	 *
+	 * @return string The canonical trusted temporary filename.
+	 * @throws BadRequest If the temporary filename is missing, invalid, outside an approved directory, or not server-generated.
+	 */
+	public static function getTrustedTmpName(array $file): string
+	{
+		$tmp_name = $file['tmp_name'] ?? NULL;
+		if(!is_string($tmp_name) || $tmp_name === '' || str_contains($tmp_name, "\0")){
+			throw new BadRequest("The uploaded file reference is invalid or has expired.");
+		}
+
+		$resolved_file = realpath($tmp_name);
+		if(!$resolved_file || !is_file($resolved_file)){
+			throw new BadRequest("The uploaded file reference is invalid or has expired.");
+		}
+
+		$trusted_roots = array_unique(array_filter([
+			realpath(sys_get_temp_dir()),
+			realpath((string)($_ENV['tmp_dir'] ?? '')),
+		]));
+
+		$trusted = false;
+		foreach($trusted_roots as $root){
+			$prefix = rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
+			if(str_starts_with($resolved_file, $prefix)){
+				$trusted = true;
+				break;
+			}
+		}
+
+		if(!$trusted || !preg_match(self::GENERATED_TEMP_NAME_PATTERN, basename($resolved_file))){
+			throw new BadRequest("The uploaded file reference is invalid or has expired.");
+		}
+
+		return $resolved_file;
+	}
 
 	/**
 	 * Checks to see if a file is a PDF,
@@ -181,7 +225,7 @@ class Doc extends \App\Common\Prototype {
 		}
 
 		# Run the pdfinfo command
-		exec("pdfinfo '{$file['tmp_name']}'", $output, $return_var);
+		exec("pdfinfo " . escapeshellarg($file['tmp_name']), $output, $return_var);
 
 		# Ensure the PDF was readable (and error out if not)
 		switch($return_var) {
@@ -518,7 +562,7 @@ class Doc extends \App\Common\Prototype {
 		}
 
 		# This command will return the average color of the image, if it's 0, the image is all black
-		$cmd = "convert {$file['tmp_name']} -colorspace gray -format \"%[fx:mean]\n\" info:";
+		$cmd = "convert " . escapeshellarg($file['tmp_name']) . " -colorspace gray -format \"%[fx:mean]\n\" info:";
 
 		# If the image is not all black, return false
 		if((float)exec($cmd)){
@@ -527,7 +571,7 @@ class Doc extends \App\Common\Prototype {
 
 		# Remove the tmp file
 		if($delete){
-			exec("rm {$file['tmp_name']}");
+			is_string($file['tmp_name']) && @unlink($file['tmp_name']);
 		}
 
 		# The image is all black
@@ -606,7 +650,7 @@ class Doc extends \App\Common\Prototype {
 		# Delete the local copy of the file (as it's now in the cloud)
 		if(file_exists($file['tmp_name'])){
 			//if the file exists of course
-			exec("rm {$file['tmp_name']}");
+			is_string($file['tmp_name']) && @unlink($file['tmp_name']);
 		}
 
 		# Delete the JPG pages (if doc is a PDF)
@@ -616,7 +660,7 @@ class Doc extends \App\Common\Prototype {
 				$tmp_name = $file['tmp_name'] . "-{$page}";
 				if(file_exists($tmp_name)){
 					//we have this in place because sometimes the file doesn't exist. Not sure why.
-					exec("rm {$tmp_name}");
+					is_string($tmp_name) && @unlink($tmp_name);
 				}
 			}
 		}
@@ -626,7 +670,7 @@ class Doc extends \App\Common\Prototype {
 			foreach($originals as $method => $method_file){
 				if(file_exists($method_file['tmp_name'])){
 					//if the file exists of course
-					exec("rm {$method_file['tmp_name']}");
+					is_string($method_file['tmp_name']) && @unlink($method_file['tmp_name']);
 				}
 			}
 		}
@@ -649,7 +693,7 @@ class Doc extends \App\Common\Prototype {
 		case 'woff2':
 			if($ttf = Convert::convertWoffToTtf($file['tmp_name'])){
 				# Remove the woff file
-				exec("rm {$file['tmp_name']}");
+				is_string($file['tmp_name']) && @unlink($file['tmp_name']);
 
 				# Update the file array
 				$file = [
@@ -668,7 +712,7 @@ class Doc extends \App\Common\Prototype {
 			return false;
 		}
 
-		$cmd = "otfinfo -a {$file['tmp_name']}";
+		$cmd = "otfinfo -a " . escapeshellarg($file['tmp_name']);
 		exec($cmd, $output, $return_var);
 		switch($return_var) {
 		case 1: # Error getting font info
@@ -729,7 +773,7 @@ class Doc extends \App\Common\Prototype {
 		$im->destroy();
 
 		# Remove the SVG copy
-		exec("rm {$svg_tmp_name}");
+		is_string($svg_tmp_name) && @unlink($svg_tmp_name);
 	}
 
 	/**
@@ -764,7 +808,7 @@ class Doc extends \App\Common\Prototype {
 	 */
 	private static function rescalePdfWidthAndHeight(array &$file): void
 	{
-		$output = shell_exec("pdfinfo {$file['tmp_name']} | grep 'Page size'");
+		$output = shell_exec("pdfinfo " . escapeshellarg($file['tmp_name']) . " | grep 'Page size'");
 		if(!preg_match("/Page size:\s+(\d+\.\d+) x (\d+\.\d+)/", $output, $matches)){
 			// If the page size can't be found, abort mission
 			return;
@@ -787,7 +831,8 @@ class Doc extends \App\Common\Prototype {
 		$new_height = intval($file['height'] * $scale_factor * 72); // Convert back to points
 
 		# Use GhostScript to resize the PDF
-		$cmd = "gs -sDEVICE=pdfwrite -dCompatibilityLevel=1.4 -dNOPAUSE -dQUIET -dBATCH -sOutputFile={$file['tmp_name']} -g{$new_width}x{$new_height} -r72x72 -c \"<</BeginPage{{$scale_factor} {$scale_factor} scale}>> setpagedevice\" -f {$file['tmp_name']}";
+		$tmp_name = escapeshellarg($file['tmp_name']);
+		$cmd = "gs -sDEVICE=pdfwrite -dCompatibilityLevel=1.4 -dNOPAUSE -dQUIET -dBATCH -sOutputFile={$tmp_name} -g{$new_width}x{$new_height} -r72x72 -c \"<</BeginPage{{$scale_factor} {$scale_factor} scale}>> setpagedevice\" -f {$tmp_name}";
 
 		$output = [];
 		str::exec($cmd, $output);
@@ -818,7 +863,8 @@ class Doc extends \App\Common\Prototype {
 		}
 
 		# Write command to convert the PDF to JPG using pdftoppm
-		$cmd = "pdftoppm -f {$page_number} -l {$page_number} -jpeg -r {$resolution} -jpegopt quality={$quality} {$file['tmp_name']} {$file['tmp_name']} 2>&1";
+		$tmp_name = escapeshellarg($file['tmp_name']);
+		$cmd = "pdftoppm -f {$page_number} -l {$page_number} -jpeg -r {$resolution} -jpegopt quality={$quality} {$tmp_name} {$tmp_name} 2>&1";
 
 		$output = [];
 
@@ -847,13 +893,14 @@ class Doc extends \App\Common\Prototype {
 		$file['output'][] = $output;
 
 		# Remove the PDF copy
-		exec("rm {$file['tmp_name']}");
+		is_string($file['tmp_name']) && @unlink($file['tmp_name']);
 
 		# Add the pdftoppm suffix (this is added automatically from the above command)
 		$file['tmp_name'] .= "-{$page_number}.jpg";
 
 		# Resize to max width or height
-		$cmd = "convert {$file['tmp_name']} -resize " . self::MAX_WIDTH_HEIGHT_PX . "x" . self::MAX_WIDTH_HEIGHT_PX . "\> {$file['tmp_name']} 2>&1";
+		$tmp_name = escapeshellarg($file['tmp_name']);
+		$cmd = "convert {$tmp_name} -resize " . self::MAX_WIDTH_HEIGHT_PX . "x" . self::MAX_WIDTH_HEIGHT_PX . "\> {$tmp_name} 2>&1";
 		// This is only a problem if you're dealing with unique PDFs with very high DPIs
 
 		# Log and execute the command
@@ -1447,7 +1494,7 @@ class Doc extends \App\Common\Prototype {
 		}
 
 		# Remove the input tmp file
-		exec("rm {$file['tmp_name']}");
+		is_string($file['tmp_name']) && @unlink($file['tmp_name']);
 
 		# Rename the output tmp file to the input tmp file
 		rename("{$file['tmp_name']}-{$max_points}", $file['tmp_name']);
