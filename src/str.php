@@ -97,15 +97,13 @@ class str {
 		$words = explode(" ", $string);
 		$scripted_words = [];
 
-		if($style){
-			$style_tag = str::getAttrTag("style", $style);
-		}
+		$style_tag = $style ? str::getAttrTag("style", $style) : '';
 
 		for($i = 0; $i < count($words); $i++){
 
 			# Cyrillic
 			$cyrillic_words = [];
-			while($words[$i] && preg_match('/[\p{Cyrillic}]/u', $words[$i])) {
+			while(($words[$i] ?? '') !== '' && preg_match('/[\p{Cyrillic}]/u', $words[$i])) {
 				$cyrillic_words[] = $words[$i];
 				$i++;
 			}
@@ -116,7 +114,7 @@ class str {
 
 			# Arabic
 			$arabic_words = [];
-			while($words[$i] && preg_match('/[\p{Arabic}]/u', $words[$i])) {
+			while(($words[$i] ?? '') !== '' && preg_match('/[\p{Arabic}]/u', $words[$i])) {
 				$arabic_words[] = $words[$i];
 				$i++;
 			}
@@ -125,12 +123,12 @@ class str {
 				$scripted_words[] = "<span class=\"script-arabic\"{$style_tag}>$arabic_words</span>";
 			}
 
-			$scripted_words[] = $words[$i];
+			$scripted_words[] = $words[$i] ?? '';
 		}
 
 		# Remove any empty words
 		$scripted_words = array_filter($scripted_words, function($word){
-			return !empty(trim($word));
+			return trim($word) !== '';
 		});
 
 		return implode(" ", $scripted_words);
@@ -2816,6 +2814,10 @@ EOF;
 			# Callbacks can be their own URI in array form, make sure they're converted to string
 			if(is_array($vars['callback'])){
 				$vars['callback'] = str::generate_uri($vars['callback'], true);
+			}
+			else if(is_string($vars['callback'] ?? NULL)){
+				# A string callback must also fit into a single route segment.
+				$vars['callback'] = str::urlencode($vars['callback']);
 			}
 			if(count($vars) == count($vars, COUNT_RECURSIVE)){
 				//if the vars array is NOT multidimensional
