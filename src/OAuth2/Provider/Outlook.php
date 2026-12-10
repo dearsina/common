@@ -151,17 +151,37 @@ class Outlook extends \App\Common\Prototype implements \App\Common\OAuth2\EmailP
 		# Attachments
 		if($attachments = $email->getAttachments()){
 			foreach($attachments as $attachment){
-				# Ensure the file exists
-				if(!file_exists($attachment['path'])){
-					continue;
+				# IR-20261204-attachurl: an attachment path can be a local file OR a URL
+				# (e.g. a pre-signed remote storage link, as used for invoices).
+				# file_exists() is always false for URLs, which used to drop those attachments silently.
+				$path = $attachment['path'] ?? NULL;
+				$filename = $attachment['filename'] ?? ($path ? basename(parse_url($path, PHP_URL_PATH) ?: $path) : "attachment");
+				$is_url = $path && preg_match('#^https?://#i', $path);
+
+				$contents = FALSE;
+				if($path && ($is_url || file_exists($path))){
+					$contents = @file_get_contents($path);
 				}
-				// Avoids the "failed to open stream: No such file or directory" warning
+
+				# Never send an email without an attachment it was meant to have:
+				# fail here so the caller's fallback / error handling takes over.
+				if($contents === FALSE || $contents === ""){
+					Log::getInstance()->error([
+						"display" => false,
+						"title" => "Email attachment missing",
+						"message" => "The attachment {$filename} could not be read, so the email was not sent via Outlook.",
+					]);
+					error_log("IR-20261204-attachurl: attachment '{$filename}' could not be read; Outlook send aborted.");
+					return false;
+				}
+
+				$finfo = new \finfo(FILEINFO_MIME_TYPE);
 
 				$message['attachments'][] = [
 					"@odata.type" => "#microsoft.graph.fileAttachment",
-					"name" => $attachment['filename'],
-					"contentType" => mime_content_type($attachment['path']),
-					"contentBytes" => chunk_split(base64_encode(file_get_contents($attachment['path']))),
+					"name" => $filename,
+					"contentType" => $finfo->buffer($contents) ?: "application/octet-stream",
+					"contentBytes" => chunk_split(base64_encode($contents)),
 				];
 			}
 		}

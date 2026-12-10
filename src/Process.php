@@ -82,7 +82,7 @@ class Process {
 		$cmd .= "});";
 
 		# Use the Process class to execute it with a pID that can be checked
-		$process = new Process("php -r '{$cmd}'");
+		$process = new Process("php -r " . escapeshellarg($cmd)); # IR-20261203-quote: params now contain single quotes
 
 		return $process->getPid();
 	}
@@ -256,31 +256,19 @@ class Process {
 	 */
 	private static function stringifyArray(?array $a): ?string
 	{
+		# IR-20261202-cookie: keys/values (incl. visitor cookies) used to be pasted into PHP double-quoted
+		# strings, where {${...}} runs code. var_export() produces inert single-quoted literals.
 		if(!$a){
 			return NULL;
 		}
-
 		$params = "[";
 		foreach($a as $key => $val){
-			# Format the key
-			$key = str_replace('"', '\\"', $key);
-
-			# Val arrays
+			$k = var_export((string)$key, true);
 			if(is_array($val)){
-				$val = self::stringifyArray($val);
-				$params .= "\"{$key}\" => {$val},";
+				$params .= $k . " => " . (self::stringifyArray($val) ?: "[]") . ",";
 			}
-
-			# Val everything else
 			else {
-				# Escape any double quotes
-				$val = str_replace('"', '\\"', $val);
-
-				# Need to also escape any single quotes with their equivalent hex value
-				$val = str_replace("'", "\\x27", $val);
-
-				# Even empty values will be passed (by design)
-				$params .= "\"{$key}\" => \"{$val}\",";
+				$params .= $k . " => " . var_export((string)$val, true) . ",";
 			}
 		}
 		$params .= "]";
@@ -338,7 +326,7 @@ class Process {
 	 */
 	public function stop()
 	{
-		$command = 'kill ' . $this->pid;
+		$command = 'kill ' . (int)$this->pid; # IR-20261202-pid
 		exec($command);
 		if($this->status() == false)
 			return true;
@@ -347,7 +335,15 @@ class Process {
 
 	public static function abort(string $pid, ?bool $ignore_errors = NULL): bool
 	{
-		$command = "kill {$pid} 2>&1";
+		# IR-20261202-pid: the PID came straight from the browser and was put into a shell command
+		$pid = trim($pid);
+		if(!preg_match('/^[0-9]{1,10}$/', $pid)){
+			if($ignore_errors){
+				return true;
+			}
+			throw new \Exception("Invalid process ID.");
+		}
+		$command = "kill " . (int)$pid . " 2>&1";
 		exec($command, $output);
 		if($ignore_errors){
 			return true;
