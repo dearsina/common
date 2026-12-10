@@ -90,7 +90,9 @@ class Hash {
 			$this->hash = $a;
 		}
 		else if(is_string($a)){
-			$this->hash = urldecode($a);
+			# Absolute URLs already contain encoded path and query values. Decoding
+			# the whole URL would turn nested callbacks into route separators.
+			$this->hash = preg_match('~^https?://~i', $a) ? $a : urldecode($a);
 		}
 		else {
 			return false;

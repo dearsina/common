@@ -48,13 +48,24 @@ class PrintRun extends \App\Common\Prototype {
 		return $print_run['print_run_id'];
 	}
 
+	# Allow a small number of concurrent prints and never wait for ever
+	private const MAX_CONCURRENT_PRINTS = 2;
+	private const MAX_WAIT_SECONDS = 180;
+
 	/**
-	 * If there is another google-chrome process running,
-	 * wait until it's done. Check every 1 second.
+	 * If too many google-chrome processes are running,
+	 * wait until one is done. Check every 1 second.
+	 * Waits at most MAX_WAIT_SECONDS, then proceeds,
+	 * so one stuck print can no longer block every other print on the server.
 	 */
 	private static function wait(): ?int
 	{
-		while(shell_exec("pgrep -af ^/usr/bin/google-chrome")){
+		$slept = 0;
+		while($slept < self::MAX_WAIT_SECONDS){
+			$running = (int)trim((string)shell_exec("pgrep -c -f ^/usr/bin/google-chrome"));
+			if($running < self::MAX_CONCURRENT_PRINTS){
+				break;
+			}
 			$slept++;
 			sleep(1);
 		}

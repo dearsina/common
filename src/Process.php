@@ -82,7 +82,7 @@ class Process {
 		$cmd .= "});";
 
 		# Use the Process class to execute it with a pID that can be checked
-		$process = new Process("php -r '{$cmd}'");
+		$process = new Process("php -r " . escapeshellarg($cmd)); # IR-20261203-quote: params now contain single quotes
 
 		return $process->getPid();
 	}

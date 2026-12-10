@@ -99,6 +99,14 @@ class Email extends Prototype {
 	protected ?array $smtp_transport_settings = NULL;
 
 	/**
+	 * Whether this email is sent through its own (subscription) SMTP server.
+	 * Emails without one are sent from the system mailbox, using its OAuth token.
+	 *
+	 * @var bool
+	 */
+	private bool $has_custom_smtp = false;
+
+	/**
 	 * Email constructor.
 	 *
 	 * @param array|null $subscription_email
@@ -126,6 +134,7 @@ class Email extends Prototype {
 				"disable_certificate_verification" => $subscription_email['disable_certificate_verification'],
 				"email_password" => SubscriptionEmail::decryptPassword($subscription_email['smtp_password']),
 			]);
+			$this->has_custom_smtp = true;
 		}
 
 		else {
@@ -829,11 +838,86 @@ class Email extends Prototype {
 				// If the email is sent, our job is done
 				return true;
 			}
-			// If that didn't work, send it the old-fashioned way
+			// If that didn't work, send it from the system mailbox below
 		}
 
-		# Attempt to send the message
+		# Emails without their own SMTP server are sent from the system mailbox (OAuth), never via platform SMTP
+		if(!$this->has_custom_smtp){
+			return $this->systemMailboxSender();
+		}
+
+		# Attempt to send the message through the custom SMTP server
 		return $this->sender(1);
+	}
+
+	/**
+	 * Sends an email that has no SMTP server of its own: the platform's
+	 * emails, and subscription emails whose own OAuth sending failed.
+	 * Child classes can override this to add tracking or fallbacks.
+	 *
+	 * @return bool Whether the email was sent successfully
+	 */
+	protected function systemMailboxSender(): bool
+	{
+		if($this->sendViaSystemMailbox()){
+			return true;
+		}
+
+		# Don't notify the admins from here: the admin notification is itself sent from the system mailbox
+		Log::getInstance()->error([
+			"display" => false,
+			"title" => "Unable to send email",
+			"message" => "The system mailbox could not send the email with the subject line {$this->envelope->getSubject()}.",
+		]);
+
+		$this->setErrorMessage("The system mailbox could not send the email.");
+
+		return false;
+	}
+
+	/**
+	 * Sends the email from the system mailbox, using its OAuth token.
+	 * System mailboxes without an OAuth token are skipped.
+	 *
+	 * @return array|null The system mailbox the email was sent from, or NULL if it could not be sent.
+	 */
+	protected function sendViaSystemMailbox(): ?array
+	{
+		# Always get fresh rows, so that a refreshed OAuth token is never stale
+		if(!$system_mailboxes = $this->info("system_mailbox", NULL, true)){
+			Log::getInstance()->error([
+				"display" => false,
+				"title" => "No system mailbox",
+				"message" => "No system mailbox has been set up, so platform emails cannot be sent.",
+			]);
+			return NULL;
+		}
+
+		foreach($system_mailboxes as $system_mailbox){
+			if(!$provider_name = $system_mailbox['oauth_token']['provider'] ?? NULL){
+				continue;
+			}
+
+			try {
+				# Load the email sending provider
+				$class = OAuth2Handler::getProviderClass($provider_name);
+				$provider = new $class($system_mailbox['oauth_token']);
+
+				if($provider->sendEmail($this)){
+					return $system_mailbox;
+				}
+			}
+
+			catch(\Throwable $e) {
+				Log::getInstance()->error([
+					"display" => false,
+					"title" => "System mailbox error",
+					"message" => "The {$system_mailbox['email']} system mailbox could not send an email: {$e->getMessage()}",
+				]);
+			}
+		}
+
+		return NULL;
 	}
 
 
@@ -1117,12 +1201,14 @@ class Email extends Prototype {
 	protected function getEffectiveSmtpTransportSettings(): array
 	{
 		if(!$this->smtp_transport_settings){
+			# Platform emails are sent from the system mailbox (OAuth), never via platform SMTP,
+			# so only the DKIM settings (used when signing for the local mail server) apply here
 			$this->setSmtpTransportSettings([
-				"email_smtp_host" => $_ENV['email_smtp_host'],
-				"email_smtp_port" => $_ENV['email_smtp_port'],
+				"email_smtp_host" => NULL,
+				"email_smtp_port" => NULL,
 				"email_smtp_encryption" => "TLS",
 				"email_username" => $_ENV['email_username'],
-				"email_password" => $_ENV['email_password'],
+				"email_password" => NULL,
 				"disable_certificate_verification" => false,
 				"dkim_private_key_file" => $_ENV['dkim_private_key'],
 				"dkim_domain" => str::getRegisteredDomain(),

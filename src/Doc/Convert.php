@@ -193,14 +193,15 @@ class Convert {
 			return;
 		}
 
-		# Replace /n with space
+		# Replace newlines with spaces before checking the document text.
 		$file['pdf_info']['text'] = str_replace("\n", " ", $file['pdf_info']['text']);
+		$name = htmlspecialchars((string)$file['name'], ENT_QUOTES, 'UTF-8');
 
 		# Ensure the file was produced by Adobe LiveCycle Designer
 		if(stripos($file['pdf_info']['producer'], "livecycle")){
 			Log::getInstance()->warning([
 				"title" => "XFA Form",
-				"message" => "The document {$file['name']} is an XFA form.
+				"message" => "The document {$name} is an XFA form.
 			It will now be converted to a standard PDF.
 			The conversion process may take up to 2 minutes.",
 			], true);
@@ -210,13 +211,11 @@ class Convert {
 		else if(stripos($file['pdf_info']['text'], "secured document")){
 			Log::getInstance()->warning([
 				"title" => "Secured document",
-				"message" => "The document {$file['name']} is a secured PDF document.
+				"message" => "The document {$name} is a secured PDF document.
 			It will now be converted to a standard PDF.
 			The conversion process may take up to 2 minutes.",
 			]);
 		}
-
-		# For all other types, we ignore the conversion
 		else {
 			return;
 		}
@@ -276,7 +275,7 @@ class Convert {
 		$original = Convert::makeCopy($file, __FUNCTION__);
 
 		# Command
-		$command = "magick {$file['tmp_name']} -quality {$quality} {$file['tmp_name']}.jpg";
+		$command = "magick " . escapeshellarg($file['tmp_name']) . " -quality " . (int)$quality . " " . escapeshellarg($file['tmp_name'] . ".jpg");
 		# Execute the command
 
 		str::exec($command, $output);
@@ -345,7 +344,7 @@ class Convert {
 		}
 
 		# Command
-		$command = "magick {$file['tmp_name']} {$file['tmp_name']}.pdf";
+		$command = "magick " . escapeshellarg($file['tmp_name']) . " " . escapeshellarg($file['tmp_name'] . ".pdf");
 
 		$output = shell_exec($command);
 		// If the command has an output (that's bad news)
@@ -404,7 +403,8 @@ class Convert {
 
 		# If the exif says the image is rotated, rotate it
 		if($exif['Orientation'] && in_array($exif['Orientation'], [3, 6, 8])){
-			$cmd = "convert {$file['tmp_name']} -auto-orient {$file['tmp_name']}";
+			$tmp_name = escapeshellarg($file['tmp_name']);
+			$cmd = "convert {$tmp_name} -auto-orient {$tmp_name}";
 			exec($cmd);
 		}
 
@@ -484,6 +484,9 @@ class Convert {
 
 	public static function emf(array &$file, ?int $quality = 50, ?string $ext = "png"): void
 	{
+		if(!in_array($ext, ['png', 'svg'], true)){
+			throw new \InvalidArgumentException("Unsupported EMF output format.");
+		}
 		# We only need to do this once
 		if(Convert::hasAlreadyBeenProcessed($file, __FUNCTION__)){
 			return;
@@ -500,7 +503,9 @@ class Convert {
 		// We by design give the copy an .emf suffix, or else inkscape struggles and thinks it's an svg file
 
 		# Command
-		$command = "inkscape {$file['tmp_name']} --export-{$ext}={$file['tmp_name']}.{$ext} --export-width=$(echo \"\$(inkscape --query-width {$file['tmp_name']}) * 6\" | bc) --export-height=$(echo \"\$(inkscape --query-height {$file['tmp_name']}) * 6\" | bc) --export-area-drawing > /dev/null";
+		$input = escapeshellarg($file['tmp_name']);
+		$output = escapeshellarg($file['tmp_name'] . ".{$ext}");
+		$command = "inkscape {$input} --export-{$ext}={$output} --export-width=$(echo \"\$(inkscape --query-width {$input}) * 6\" | bc) --export-height=$(echo \"\$(inkscape --query-height {$input}) * 6\" | bc) --export-area-drawing > /dev/null";
 		// We're suppressing stdout as it's not needed, but keeping stderr in case there is an error
 
 		$output = shell_exec($command);
@@ -736,8 +741,10 @@ class Convert {
 
 		$max_points = $max_in * 72;
 
+		$input = escapeshellarg($file['tmp_name']);
+		$output_file = escapeshellarg($file['tmp_name'] . "-{$max_points}");
 		$cmd = "gs " .
-			"-o {$file['tmp_name']}-{$max_points} " .
+			"-o {$output_file} " .
 			"-sDEVICE=pdfwrite " .
 			"-dPDFSETTINGS=/prepress " .
 			"-dCompatibilityLevel=1.4 " .
@@ -745,7 +752,7 @@ class Convert {
 			"-dPDFFitPage " .
 			"-dDEVICEWIDTHPOINTS={$max_points} " .
 			"-dDEVICEHEIGHTPOINTS={$max_points} " .
-			"-f {$file['tmp_name']}";
+			"-f {$input}";
 
 		if(!str::exec($cmd, $output)){
 			throw new \Exception("Unable to resize PDF file {$file['tmp_name']}: " . implode("<br>", $output) . "<br> After running <code>{$cmd}</code>. Please try again.");
@@ -808,7 +815,8 @@ class Convert {
 		$original = Convert::makeCopy($file, __FUNCTION__);
 
 		# Write command to convert the PDF to JPG using pdftoppm
-		$cmd = "pdftoppm -jpeg -r {$resolution} -jpegopt quality={$quality} {$file['tmp_name']} {$file['tmp_name']}";
+		$tmp_name = escapeshellarg($file['tmp_name']);
+		$cmd = "pdftoppm -jpeg -r " . (int)$resolution . " -jpegopt quality=" . (int)$quality . " {$tmp_name} {$tmp_name}";
 
 		# Execute the command
 		shell_exec($cmd);

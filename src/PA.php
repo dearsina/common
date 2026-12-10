@@ -367,7 +367,8 @@ class PA {
 		# If an / another connection ID has already been passed, use it
 		if($a['connection_id']){
 			return $this->sql->select([
-				"columns" => "fd",
+				# Keep the ID so speak() can queue messages when WebSockets are unavailable.
+				"columns" => ["connection_id", "fd"],
 				"table" => "connection",
 				"id" => $a['connection_id'],
 			]);
@@ -382,7 +383,7 @@ class PA {
 		if($a['user_id'] && $user_id){
 			if($a['user_id'] == $user_id){
 				return $this->sql->select([
-					"columns" => "fd",
+					"columns" => ["connection_id", "fd"],
 					"table" => "connection",
 					"id" => $connection_id,
 				]);
@@ -393,7 +394,7 @@ class PA {
 		if($a['session_id'] && $session_id){
 			if($a['session_id'] == $session_id){
 				return $this->sql->select([
-					"columns" => "fd",
+					"columns" => ["connection_id", "fd"],
 					"table" => "connection",
 					"id" => $connection_id,
 				]);
@@ -619,7 +620,7 @@ class PA {
 		$cmd .= "});";
 
 		# Execute the command
-		$output = shell_exec("php -r '{$cmd}' 2>&1");
+		$output = shell_exec("php -r " . escapeshellarg($cmd) . " 2>&1");
 
 		# If there is any output, that's bad news
 		if($output){
