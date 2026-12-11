@@ -62,7 +62,7 @@ class PrintRun extends \App\Common\Prototype {
 	{
 		$slept = 0;
 		while($slept < self::MAX_WAIT_SECONDS){
-			$running = (int)trim((string)shell_exec("pgrep -c -f '^(/usr)?/bin/google-chrome '"));
+			$running = (int)trim((string)shell_exec("pgrep -c -f ^/usr/bin/google-chrome"));
 			if($running < self::MAX_CONCURRENT_PRINTS){
 				break;
 			}

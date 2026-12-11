@@ -8,17 +8,17 @@ use App\Common\SQL\mySQL\mySQL;
 use App\Common\str;
 
 /**
- * The cached_queries session
- * array is used to store
- * the results of any query run
- * using the Info() class.
+ * Query results cached by the Info() class are kept in
+ * process memory (Info::$cached_queries) only, never in
+ * $_SESSION. Session data is written to the session store
+ * (files by default) whenever a session is closed or a
+ * request ends early, and cached rows can hold secrets,
+ * such as decrypted OAuth tokens.
  *
- * It is reset each time the
- * Info.php file is read, which
- * only happens on load, once
- * per call.
+ * Results cached in the session by older code are dropped
+ * here, the first time this file is loaded in a request.
  */
-$_SESSION['cached_queries'] = [];
+unset($_SESSION['cached_queries']);
 
 /**
  * Class Info
@@ -38,6 +38,16 @@ class Info {
 	 * @var array
 	 */
 	public $info = [];
+
+	/**
+	 * Results of queries run through Info(), keyed by fingerprint.
+	 * Lives for the current process (one web request, or until
+	 * flushCache() in a long-running CLI process). Deliberately
+	 * NOT stored in $_SESSION, as rows can hold secrets.
+	 *
+	 * @var array
+	 */
+	private static array $cached_queries = [];
 
 	/**
 	 * @var mySQL
@@ -295,8 +305,22 @@ class Info {
 	public function clearCache()
 	{
 		$this->info = [];
-		$_SESSION['cached_queries'] = [];
+		self::flushCache();
 		return true;
+	}
+
+	/**
+	 * Empties the cache of query results without needing an
+	 * Info() instance (and therefore without a DB connection).
+	 *
+	 * @return void
+	 */
+	public static function flushCache(): void
+	{
+		self::$cached_queries = [];
+
+		# Drop anything older code may have cached in the session
+		unset($_SESSION['cached_queries']);
 	}
 
 	/**
@@ -311,9 +335,9 @@ class Info {
 	 */
 	private function getCachedResults(string $fingerprint)
 	{
-		if(key_exists($fingerprint, $_SESSION['cached_queries'])){
+		if(array_key_exists($fingerprint, self::$cached_queries)){
 			//If the cached result exists, return it
-			return $_SESSION['cached_queries'][$fingerprint];
+			return self::$cached_queries[$fingerprint];
 		}
 
 		# Otherwise, return false
@@ -333,11 +357,11 @@ class Info {
 	public function setCachedResults(array $a, string $fingerprint, $results): void
 	{
 		if(($a['limit'] == 1 || $a['rel_id']) && str::isNumericArray($results)){
-			$_SESSION['cached_queries'][$fingerprint] = reset($results) ?: NULL;
+			self::$cached_queries[$fingerprint] = reset($results) ?: NULL;
 		}
 
 		else {
-			$_SESSION['cached_queries'][$fingerprint] = $results ?: NULL;
+			self::$cached_queries[$fingerprint] = $results ?: NULL;
 		}
 	}
 

@@ -137,7 +137,8 @@ class mySQL extends Common {
 			 * without a database connection,
 			 * nothing can be done.
 			 */
-			$message = "New SQL connection error [{$e->getCode()}]: {$e->getMessage()}. Retried {$retry} times.";
+			$message = "New SQL connection error [{$e->getCode()}]: {$e->getMessage()}. Retried {$retry} times."
+				. " Connection context: " . self::getConnectionFailureContext();
 
 			# There is no point in continuing
 			if(str::runFromCLI()){
@@ -155,6 +156,72 @@ class mySQL extends Common {
 		}
 
 		return $mysqli;
+	}
+
+	/**
+	 * Add enough non-secret context to diagnose connection configuration and routing failures.
+	 *
+	 * REMOTE_ADDR is the web server's view of the requester. When a trusted reverse proxy is
+	 * configured correctly it may already contain the original client address; otherwise it is
+	 * the proxy address. Forwarded headers are deliberately excluded because they are spoofable
+	 * unless the application's trusted-proxy boundary is known here.
+	 *
+	 * Never include the database password itself in an exception or log. Besides exposing the
+	 * credential to log readers, exception text is commonly copied into alerts and tickets.
+	 */
+	private static function getConnectionFailureContext(): string
+	{
+		$context = [
+			"sapi" => PHP_SAPI,
+			"request_remote_addr" => $_SERVER['REMOTE_ADDR'] ?? NULL,
+			"application_server_addr" => $_SERVER['SERVER_ADDR'] ?? NULL,
+			"database_host" => self::getDiagnosticEnvironmentValue('db_servername'),
+			"database_username" => self::getDiagnosticEnvironmentValue('db_username'),
+			"database_name" => self::getDiagnosticEnvironmentValue('db_database'),
+			"database_password" => self::getDiagnosticEnvironmentValue('db_password', true),
+			"database_password_fingerprint" => self::getDiagnosticSecretFingerprint('db_password'),
+			"database_password_version" => self::getDiagnosticEnvironmentValue('db_password_version'),
+		];
+
+		return json_encode($context, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE)
+			?: '{"diagnostic_encoding":"failed"}';
+	}
+
+	/**
+	 * Report whether configuration exists while ensuring secret values never reach the log.
+	 */
+	private static function getDiagnosticEnvironmentValue(string $key, bool $secret = false): string
+	{
+		if(!array_key_exists($key, $_ENV) || $_ENV[$key] === NULL){
+			return '<missing>';
+		}
+
+		$value = (string)$_ENV[$key];
+		if($value === ''){
+			return '<empty>';
+		}
+
+		return $secret ? '<configured; redacted>' : $value;
+	}
+
+	/**
+	 * Return a short, stable fingerprint so operators can compare deployed secret versions
+	 * without copying any literal password characters into logs, alerts, or tickets.
+	 *
+	 * This remains password-derived data and must only be written to restricted internal logs.
+	 */
+	private static function getDiagnosticSecretFingerprint(string $key): string
+	{
+		if(!array_key_exists($key, $_ENV) || $_ENV[$key] === NULL){
+			return '<missing>';
+		}
+
+		$value = (string)$_ENV[$key];
+		if($value === ''){
+			return '<empty>';
+		}
+
+		return 'sha256:' . substr(hash('sha256', $value), 0, 16);
 	}
 
 	/**
@@ -407,7 +474,7 @@ class mySQL extends Common {
 		unset($_SESSION['query_timer']);
 
 		$_SESSION['queries'] = [];
-		$_SESSION['cached_queries'] = []; // From the Info class
+		\App\Common\SQL\Info\Info::flushCache(); // Cached Info() results
 	}
 
 	/**

@@ -6,6 +6,7 @@ namespace App\Common\SQL\mySQL;
 use App\Common\Exception\BadRequest;
 use App\Common\Exception\MySqlException;
 use App\Common\Log;
+use App\Common\OAuth2\OAuthTokenCipher;
 use App\Common\str;
 use mysqli_sql_exception;
 use Exception;
@@ -1220,7 +1221,92 @@ abstract class Common {
 			"alias" => $col_alias,
 			"agg" => $agg,
 			"json" => $this->isColumnJson($table, $col),
+			# Encrypted at rest, decrypted by Select after the query (aggregates are left alone)
+			"oauth_secret" => !$agg && OAuthTokenCipher::isSecretColumn($table['name'] ?? NULL, $col),
 		];
+	}
+
+	/**
+	 * Encrypts the oauth_token secret columns (`token`, `refresh_token`) in
+	 * an INSERT/UPDATE set array, if the main table is `oauth_token`.
+	 *
+	 * This is the single write-side choke point for those columns. It must run
+	 * before Grow, so that any column growth is sized for the ciphertext.
+	 *
+	 * Accepts both a single (associative) row and a numeric array of rows.
+	 * Raw SQL SET strings (numeric keys with string values) are left alone, and
+	 * cannot be used to set these columns.
+	 *
+	 * @param array|null $set
+	 *
+	 * @return array|null
+	 * @throws \RuntimeException If the encryption key is missing
+	 */
+	protected function encryptOAuthTokenSecrets(?array $set): ?array
+	{
+		if(!$set || ($this->table['name'] ?? NULL) !== OAuthTokenCipher::TABLE){
+			return $set;
+		}
+
+		$encrypt_row = function(array $row): array{
+			foreach($row as $col => $val){
+				if(is_string($col) && OAuthTokenCipher::isSecretColumn(OAuthTokenCipher::TABLE, $col)){
+					$row[$col] = OAuthTokenCipher::encrypt($val);
+				}
+			}
+			return $row;
+		};
+
+		# A numeric array of rows (multi-row INSERT)
+		if(str::isNumericArray($set)){
+			foreach($set as $id => $row){
+				if(is_array($row)){
+					$set[$id] = $encrypt_row($row);
+				}
+			}
+			return $set;
+		}
+
+		# A single row
+		return $encrypt_row($set);
+	}
+
+	/**
+	 * Decrypts the oauth_token secret columns in a flat (pre-normalisation)
+	 * result set. This is the single read-side choke point for those columns,
+	 * covering both direct selects and joins onto the `oauth_token` table.
+	 *
+	 * Legacy plaintext values are passed through unchanged.
+	 *
+	 * @param array|null $rows
+	 * @param array|null $columns The columns of the query (from getAllColumns())
+	 *
+	 * @throws \RuntimeException If an encrypted value cannot be decrypted
+	 */
+	protected function decryptOAuthTokenSecrets(?array &$rows, ?array $columns): void
+	{
+		if(!$rows || !$columns){
+			return;
+		}
+
+		$secret_columns = [];
+		foreach($columns as $column){
+			if(!empty($column['oauth_secret'])){
+				$secret_columns[] = $column['alias'] ?: $column['name'];
+			}
+		}
+
+		if(!$secret_columns){
+			return;
+		}
+
+		foreach($rows as $id => $row){
+			foreach($secret_columns as $col_name){
+				if(is_array($row) && array_key_exists($col_name, $row)){
+					$rows[$id][$col_name] = OAuthTokenCipher::decrypt($row[$col_name]);
+				}
+			}
+		}
 	}
 
 	/**
