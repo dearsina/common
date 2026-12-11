@@ -826,7 +826,7 @@ class XfaPdf {
 
 	private function killProcess(string $PID): void
 	{
-		$this->runCommand("sudo /bin/kill -9 {$PID}");
+		$this->runCommand("kill -9 " . (int)$PID); # numeric PID only, no sudo
 	}
 
 
@@ -934,7 +934,7 @@ class XfaPdf {
 		$this->runCommand("xdotool key Return");
 
 		# Kill the reader
-		$this->runCommand("kill -9 {$pid} 2>&1");
+		$this->runCommand("kill -9 " . (int)$pid . " 2>&1"); # numeric PID only
 
 		# Disable protected mode
 		$this->runCommand("wine reg add \"" . self::REG_PATH . "\" /v bProtectedMode /t REG_DWORD /d 0 /f 2>&1", true, true);

@@ -338,7 +338,7 @@ class Process {
 	 */
 	public function stop()
 	{
-		$command = 'kill ' . $this->pid;
+		$command = 'kill ' . (int)$this->pid;
 		exec($command);
 		if($this->status() == false)
 			return true;
@@ -347,7 +347,12 @@ class Process {
 
 	public static function abort(string $pid, ?bool $ignore_errors = NULL): bool
 	{
-		$command = "kill {$pid} 2>&1";
+		# Only a numeric process ID may reach the shell
+		$pid = trim($pid);
+		if(!preg_match('/^[0-9]{1,10}$/', $pid)){
+			throw new \Exception("Invalid process ID.");
+		}
+		$command = "kill " . (int)$pid . " 2>&1";
 		exec($command, $output);
 		if($ignore_errors){
 			return true;
