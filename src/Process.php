@@ -256,31 +256,19 @@ class Process {
 	 */
 	private static function stringifyArray(?array $a): ?string
 	{
+		# Keys and values are written as var_export() literals (single-quoted, inert), never pasted
+		# into double-quoted strings, where {${...}} would be evaluated as code
 		if(!$a){
 			return NULL;
 		}
-
 		$params = "[";
 		foreach($a as $key => $val){
-			# Format the key
-			$key = str_replace('"', '\\"', $key);
-
-			# Val arrays
+			$k = var_export((string)$key, true);
 			if(is_array($val)){
-				$val = self::stringifyArray($val);
-				$params .= "\"{$key}\" => {$val},";
+				$params .= $k . " => " . (self::stringifyArray($val) ?: "[]") . ",";
 			}
-
-			# Val everything else
 			else {
-				# Escape any double quotes
-				$val = str_replace('"', '\\"', $val);
-
-				# Need to also escape any single quotes with their equivalent hex value
-				$val = str_replace("'", "\\x27", $val);
-
-				# Even empty values will be passed (by design)
-				$params .= "\"{$key}\" => \"{$val}\",";
+				$params .= $k . " => " . var_export((string)$val, true) . ",";
 			}
 		}
 		$params .= "]";
