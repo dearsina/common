@@ -58,11 +58,12 @@ class PrintRun extends \App\Common\Prototype {
 	 * Waits at most MAX_WAIT_SECONDS, then proceeds,
 	 * so one stuck print can no longer block every other print on the server.
 	 */
+	// Chrome shows up as /bin/google-chrome or /usr/bin/google-chrome depending on the caller's PATH; match both
 	private static function wait(): ?int
 	{
 		$slept = 0;
 		while($slept < self::MAX_WAIT_SECONDS){
-			$running = (int)trim((string)shell_exec("pgrep -c -f ^/usr/bin/google-chrome"));
+			$running = (int)trim((string)shell_exec("pgrep -c -f '^(/usr)?/bin/google-chrome '"));
 			if($running < self::MAX_CONCURRENT_PRINTS){
 				break;
 			}

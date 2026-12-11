@@ -256,8 +256,8 @@ class Process {
 	 */
 	private static function stringifyArray(?array $a): ?string
 	{
-		# IR-20261202-cookie: keys/values (incl. visitor cookies) used to be pasted into PHP double-quoted
-		# strings, where {${...}} runs code. var_export() produces inert single-quoted literals.
+		# Keys and values are written as var_export() literals (single-quoted, inert), never pasted
+		# into double-quoted strings, where {${...}} would be evaluated as code
 		if(!$a){
 			return NULL;
 		}
@@ -326,7 +326,7 @@ class Process {
 	 */
 	public function stop()
 	{
-		$command = 'kill ' . (int)$this->pid; # IR-20261202-pid
+		$command = 'kill ' . (int)$this->pid;
 		exec($command);
 		if($this->status() == false)
 			return true;
@@ -335,12 +335,9 @@ class Process {
 
 	public static function abort(string $pid, ?bool $ignore_errors = NULL): bool
 	{
-		# IR-20261202-pid: the PID came straight from the browser and was put into a shell command
+		# Only a numeric process ID may reach the shell
 		$pid = trim($pid);
 		if(!preg_match('/^[0-9]{1,10}$/', $pid)){
-			if($ignore_errors){
-				return true;
-			}
 			throw new \Exception("Invalid process ID.");
 		}
 		$command = "kill " . (int)$pid . " 2>&1";
