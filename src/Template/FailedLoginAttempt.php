@@ -34,7 +34,7 @@ class FailedLoginAttempt extends Template implements TemplateInterface {
 
 		$location = implode(", ", array_filter([
 			$geolocation['city'],
-			$geolocation['region_name'],
+			($geolocation['region_name'] ?? NULL) ?: ($geolocation['region'] ?? NULL),
 			$geolocation['country_name']
 		]));
 

@@ -123,15 +123,32 @@ class Connection extends Prototype {
 		$user_agent_id = $this->getUserAgentId();
 
 		# If the user is logged in, get their user ID
-		global $user_id;
+		global $user_id, $session_id;
+		$connection_user_id = NULL;
+		$candidate_session_id = (string)($session_id ?: session_id());
+		if($user_id && $candidate_session_id && $this->sql->select([
+			"table" => "user",
+			"where" => [
+				"user_id" => $user_id,
+				"session_id" => hash("sha256", $candidate_session_id),
+				["session_id", "IS NOT", NULL],
+			],
+			"limit" => 1,
+		])){
+			$connection_user_id = $user_id;
+		}
 
 		# Get the set (that makes a unique connection)
 		$set = array_merge([
 			"session_id" => session_id(),
 			"ip" => $_SERVER['REMOTE_ADDR'],
 			"user_agent_id" => $user_agent_id,
-			"user_id" => $user_id
+			"user_id" => $connection_user_id
 		],$set ?: []);
+
+		# A caller cannot claim a connection for either a made-up or another real
+		# user. Ownership comes only from the authenticated context above.
+		$set['user_id'] = $connection_user_id;
 
 		# If the connection has already been made (and is not closed), return it
 		if($connection = $this->sql->select([

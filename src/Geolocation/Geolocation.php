@@ -8,7 +8,6 @@ use App\Common\CronJob\RunOutput;
 
 use App\Common\str;
 use App\Email\Email;
-use Exception;
 
 class Geolocation extends \App\Common\Prototype {
 	/**
@@ -92,6 +91,7 @@ class Geolocation extends \App\Common\Prototype {
 	 */
 	public function getGeolocation(?string $ip = NULL): ?array
 	{
+		global $user_id;
 		if(!$ip){
 			//if an IP isn't explicitly given, use the requester IP
 			$ip = Geolocation::getIp();
@@ -129,7 +129,7 @@ class Geolocation extends \App\Common\Prototype {
 			],
 			"limit" => 1
 		],  NULL, true)){
-			return $geolocation;
+			return (new IpWhois($this->sql))->enrich($geolocation);
 		}
 
 		# Load the provider
@@ -138,36 +138,41 @@ class Geolocation extends \App\Common\Prototype {
 		# The first query variable is (assumed to be) the API key name
 		$api_key_name = reset($provider['query']);
 
-		if(!$_ENV[$api_key_name]){
-			//if a key hasn't been set, no data can be gathered
-			throw new Exception("No API key found for ".self::PROVIDER.". Ensure the <code>{$api_key_name}</code> environmental variable is populated.");
-		}
-
 		$client = new \GuzzleHttp\Client([
-			"base_uri" => $provider['base_uri']
+			"base_uri" => $provider['base_uri'],
+			"connect_timeout" => 2,
+			"timeout" => 4,
+			"idn_conversion" => false,
 		]);
 
+		$set = [];
 		try {
-			$response = $client->request("GET", "/{$ip}", [
-				"query" => [
-					array_key_first($provider['query']) => $_ENV[$api_key_name],
-				]
-			]);
+			if(!empty($_ENV[$api_key_name])){
+				$response = $client->request("GET", "/{$ip}", [
+					"query" => [
+						array_key_first($provider['query']) => $_ENV[$api_key_name],
+					],
+				]);
+				$payload = json_decode((string)$response->getBody(), true, 512, JSON_THROW_ON_ERROR);
+				if(is_array($payload) && ($payload['ip'] ?? NULL) === $ip && !empty($payload['country_code'])){
+					$set = $payload;
+				}
+			}
 		}
-		catch (Exception $e) {
-			//Catch errors
-			Email::notifyAdmins([
-				"subject" => "Geolocation error",
-				"body" => "Could not run a geolocation got the following error: {$e->getMessage()}",
-			]);
+		catch (\Throwable $e) {
+			// Do not expose request URLs containing the primary provider's API key.
+			error_log('Primary geolocation lookup failed; attempting IPWhois: ' . get_class($e));
+		}
+
+		$set['ip'] = $ip;
+		$set = (new IpWhois($this->sql))->enrich($set);
+		if(empty($set['country_code'])){
+			// Never cache an error or empty response as a successful lookup.
 			return NULL;
 		}
 
-		# Get the content as a flattened array to insert as a new row
-		$set = json_decode($response->getBody()->getContents(), true);
-
 		# Set the type based on the length if it's not given by the API
-		if(!$set['type']){
+		if(empty($set['type'])){
 			$set['type'] = strlen($ip) <= 15 ? "ipv4" : "ipv6";
 		}
 
@@ -186,6 +191,8 @@ class Geolocation extends \App\Common\Prototype {
 		$this->sql->insert([
 			"table" => "geolocation",
 			"set" => $set,
+			"user_id" => $user_id ?: false,
+			"grow" => true,
 		]);
 
 		# Try again, this time the data will have been loaded
