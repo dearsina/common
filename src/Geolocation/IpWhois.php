@@ -213,14 +213,17 @@ final class IpWhois {
 				'ip' => $ip,
 				'requested_at' => $request ? gmdate('Y-m-d H:i:s') : NULL,
 				'retry_after' => gmdate('Y-m-d H:i:s', time() + ($request ? 1 : 90) * 86400),
+				'created' => gmdate('Y-m-d H:i:s'),
+				'created_by' => $user_id ?: NULL,
 			],
 			'user_id' => $user_id ?: false,
+			// Preserve the explicitly assigned 32-character ID and supply creation metadata above.
 			'include_meta' => false,
 		]);
 		return $id;
 	}
 
-	/** Persist the lookup provenance and retry policy without changing its timestamp. */
+	/** Persist lookup provenance with update metadata, retaining the original request timestamp. */
 	private function record(string $id, array $set): void
 	{
 		global $user_id;
@@ -230,7 +233,6 @@ final class IpWhois {
 			'id' => $id,
 			'set' => $set,
 			'user_id' => $user_id ?: false,
-			'include_meta' => false,
 		]);
 	}
 
