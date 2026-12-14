@@ -600,15 +600,21 @@ class Call {
 		# Two-part routes still mean `rel_table/action`, for endpoints like:
 		# - /client/get
 		# - /client/remove
-		if($hash[3]){
+		// A direct document request is identified by its API name. Keep it out of
+		// action dispatch even when the name matches a public controller method.
+		if($hash[1] === 'doc_request'){
+			$_REQUEST['rel_id'] = $hash[2];
+			$_REQUEST['action'] = 'view';
+		}
+		else if(!empty($hash[3])){
 			$_REQUEST['rel_id'] = $hash[2];
 			$_REQUEST['action'] = $hash[3];
 		}
-		else if(\App\Common\str::isUuid($hash[2])){
+		else if(\App\Common\str::isUuid($hash[2] ?? NULL)){
 			$_REQUEST['rel_id'] = $hash[2];
 		}
 		else {
-			$_REQUEST['action'] = $hash[2];
+			$_REQUEST['action'] = $hash[2] ?? NULL;
 		}
 
 		# All posted key-value pairs and all files are joined together as vars
