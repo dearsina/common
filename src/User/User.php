@@ -3,6 +3,7 @@
 
 namespace App\Common\User;
 
+use App\Common\Exception\AuthenticationRequired;
 use App\Common\Geolocation\Geolocation;
 use App\Common\Prototype;
 use App\Common\Connection\Connection;
@@ -2015,6 +2016,8 @@ class User extends Prototype {
 	 * the CSRF token for AJAX requests and the ID
 	 * for any websockets data transfers both ways.
 	 *
+	 * @param array $a Request context containing the subscription and browser tab IDs.
+	 *
 	 * @return bool
 	 * @throws Exception
 	 */
@@ -2028,6 +2031,14 @@ class User extends Prototype {
 			"fingerprint" => $vars['subscription_id'],
 			"tab_id" => $vars['tab_id'],
 		]);
+
+		# Bind the token to session data rather than the literal session ID. PHP
+		# carries this data across session_regenerate_id(), so authentication does
+		# not invalidate legitimate AJAX requests from the same browser session.
+		if(!is_array($_SESSION['csrf_tokens'] ?? NULL)){
+			$_SESSION['csrf_tokens'] = [];
+		}
+		$_SESSION['csrf_tokens'][$connection_id] = true;
 
 		# The CSRF token is the connection UUID, return it to the user
 		$this->output->setVar("token", $connection_id);
@@ -2227,10 +2238,30 @@ class User extends Prototype {
 	 */
 	public function isLoggedIn($silent = NULL)
 	{
-		global $user_id;
+		global $user_id, $role, $session_id;
 
+		# Do not treat an arbitrary global as a login. This covers entry points that
+		# instantiate User without first going through Request.
 		if($user_id){
-			return $user_id;
+			$authenticated_user = $this->sql->select([
+				"table" => "user",
+				"where" => [
+					"user_id" => $user_id,
+					"session_id" => hash("sha256", (string)($session_id ?: session_id())),
+					["session_id", "IS NOT", NULL],
+				],
+				"limit" => 1,
+			]);
+
+			if($authenticated_user){
+				$user_id = $authenticated_user['user_id'];
+				$role = $authenticated_user['last_role'] ?? NULL;
+				return $user_id;
+			}
+
+			$user_id = NULL;
+			$role = NULL;
+			unset($_SESSION['user_id'], $_SESSION['role']);
 		}
 
 		# If no local variables are stored (session expired), check to see if any cookies are stored
@@ -2238,6 +2269,14 @@ class User extends Prototype {
 			return $this->isLoggedIn();
 		}
 		return false;
+	}
+
+	/** Require a login with remembered-cookie recovery; an explicit return route must omit submitted action values. */
+	public function requireLogin(?array $return_to = NULL): void
+	{
+		if(!$this->isLoggedIn(true)){
+			throw new AuthenticationRequired($return_to);
+		}
 	}
 
 	/**
@@ -2693,6 +2732,11 @@ class User extends Prototype {
 	 */
 	protected function logUserIn(array $user, ?bool $remember = NULL): void
 	{
+		# Rotate the PHP session identifier at the authentication boundary.
+		if(session_status() === PHP_SESSION_ACTIVE){
+			session_regenerate_id(true);
+		}
+
 		# Store the user_id both globally and locally
 		$_SESSION['user_id'] = $user['user_id'];
 		global $user_id;
@@ -2788,6 +2832,7 @@ class User extends Prototype {
 			"table" => "connection",
 			"set" => [
 				"user_id" => $user_id,
+				"session_id" => session_id(),
 			],
 			"id" => $_SERVER['HTTP_CSRF_TOKEN'],
 		]);
@@ -3298,6 +3343,12 @@ class User extends Prototype {
 			return false;
 		}
 
+		# The remembered token has now been consumed. Rotate the live PHP
+		# session before establishing the authenticated context.
+		if(session_status() === PHP_SESSION_ACTIVE){
+			session_regenerate_id(true);
+		}
+
 		# Message to the user returning
 		if(!$silent){
 			$this->log->info([
@@ -3492,12 +3543,13 @@ class User extends Prototype {
 			return false;
 		}
 
-		//If the user is NOT logged in
-		$this->log->warning([
-			"icon" => "lock-alt",
-			"title" => 'Credentials required',
-			"message" => 'Please log in to continue.',
-		]);
+		return $this->loginRequired($a);
+	}
+
+	/** Show the shared missing-login warning and retain the requested route for return after login. */
+	public function loginRequired(?array $a = NULL): bool
+	{
+		$this->log->warning(AuthenticationRequired::ALERT);
 
 		$this->hash->set([
 			"rel_table" => "user",
