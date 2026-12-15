@@ -44,7 +44,7 @@ class Home extends Prototype {
 			}
 
 			if($role != "user" && $subdomain && $subdomain != "app" && $subdomain != "studytrust"){
-				$url = "https://app." . str::getRegisteredDomain() . "/";
+				$url = "https://studytrust.kycdd.co.za/";
 				$url .= str::generate_uri([
 					"subdomain" => "app",
 					"rel_table" => $rel_table,
@@ -116,7 +116,7 @@ class Home extends Prototype {
 		 * is trying to access a different subdomain than app
 		 * push them to the app subdomain.
 		 */
-		$url = "https://app." . str::getRegisteredDomain() . "/";
+		$url = "https://studytrust.kycdd.co.za/";
 		// The URL ends with a slash
 
 
