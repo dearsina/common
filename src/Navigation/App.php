@@ -212,7 +212,7 @@ class App extends Prototype implements NavigationInterface {
 				$badge = false;
 			}
 
-			$url = str::getDomain("app");
+			$url = str::getDomain("studytrust");
 			$url .= str::generate_uri([
 				"rel_table" => "user_role",
 				"action" => "switch",
