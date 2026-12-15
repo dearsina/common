@@ -5,6 +5,7 @@ namespace App\Common\OAuth2;
 use App\Common\href;
 use App\Common\Img;
 use App\User\User;
+use function str_replace;
 
 trait SingleSignOnTrait {
 	public static function unifyMember(array &$member): void
@@ -80,7 +81,7 @@ trait SingleSignOnTrait {
 				"vars" => [
 					"sso" => true,
 					"provider" => $provider,
-					"callback" => $callback,
+					"callback" => str_replace('app,', 'studytrust.', $callback),
 				],
 			],
 		]);
