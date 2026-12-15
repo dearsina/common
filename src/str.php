@@ -1448,8 +1448,8 @@ class str {
 	public static function getRegisteredDomain(): string
 	{
 		# If all else fails, this is the fallback domain
-		$fallback_domain = $_ENV['domain'] ?: "kycdd.co.za";
-
+		$fallback_domain = $_ENV['domain'] ?: "studytrust.kycdd.co.za";
+return $fallback_domain;
 		# If we have been given the HTTP origin, grab the domain from there
 		if($_SERVER['HTTP_HOST']){
 			// HTTP_HOST: "subdomain.example.com"
