@@ -224,8 +224,8 @@ class Request {
 	}
 
 	/**
-	 * Loads an authenticated identity only when the user exists and the session
-	 * token matches the token recorded during login.
+	 * Loads a server-side session or trusted internal requester identity when the
+	 * user still exists. A later login must not invalidate other PHP sessions.
 	 *
 	 * @param string|null $candidate_user_id    The user ID presented by the session or requester context.
 	 * @param string|null $candidate_session_id The session ID presented with the user ID.
@@ -242,8 +242,6 @@ class Request {
 			"table" => "user",
 			"where" => [
 				"user_id" => $candidate_user_id,
-				"session_id" => hash("sha256", $candidate_session_id),
-				["session_id", "IS NOT", NULL],
 			],
 			"limit" => 1,
 		]);

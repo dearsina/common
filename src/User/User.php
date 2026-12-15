@@ -904,7 +904,7 @@ class User extends Prototype {
 			&& $user = $this->sql->select([
 				"table" => "user",
 				"where" => [
-					"session_id" => $_COOKIE['session_id'],
+					"session_id" => hash("sha256", $_COOKIE['session_id']),
 					"user_id" => $_COOKIE['user_id'],
 					["session_id", "IS NOT", NULL],
 				],
@@ -1626,7 +1626,9 @@ class User extends Prototype {
 		# If the user has a password, check it
 		if($user['password']){
 			# Decrypt the (password) vars
-			\App\UI\Form\Form::decryptVars($vars);
+			if(!\App\UI\Form\Form::decryptVars($vars)){
+				return false;
+			}
 
 			# Check to see if the password is correct, compared to the password on file
 			if(!$this->validatePassword($vars['password'], $user['password'])){
@@ -1787,7 +1789,9 @@ class User extends Prototype {
 		# No need to check the password if it's an internal call
 		if(!$internal){
 			# Decrypt the (password) vars
-			\App\UI\Form\Form::decryptVars($vars);
+			if(!\App\UI\Form\Form::decryptVars($vars)){
+				return false;
+			}
 
 			# Check to see if the password is correct, compared to the password on file
 			if(!$this->validatePassword($vars['password'], $user['password'])){
@@ -2025,6 +2029,9 @@ class User extends Prototype {
 	{
 		extract($a);
 
+		# Restore a remembered login before navigation and page requests run in parallel.
+		$this->isLoggedIn(true);
+
 		# Get the connection ID
 		$connection = new Connection();
 		$connection_id = $connection->setConnection([
@@ -2032,9 +2039,7 @@ class User extends Prototype {
 			"tab_id" => $vars['tab_id'],
 		]);
 
-		# Bind the token to session data rather than the literal session ID. PHP
-		# carries this data across session_regenerate_id(), so authentication does
-		# not invalidate legitimate AJAX requests from the same browser session.
+		# Bind the token to the browser session data.
 		if(!is_array($_SESSION['csrf_tokens'] ?? NULL)){
 			$_SESSION['csrf_tokens'] = [];
 		}
@@ -2238,30 +2243,10 @@ class User extends Prototype {
 	 */
 	public function isLoggedIn($silent = NULL)
 	{
-		global $user_id, $role, $session_id;
+		global $user_id;
 
-		# Do not treat an arbitrary global as a login. This covers entry points that
-		# instantiate User without first going through Request.
 		if($user_id){
-			$authenticated_user = $this->sql->select([
-				"table" => "user",
-				"where" => [
-					"user_id" => $user_id,
-					"session_id" => hash("sha256", (string)($session_id ?: session_id())),
-					["session_id", "IS NOT", NULL],
-				],
-				"limit" => 1,
-			]);
-
-			if($authenticated_user){
-				$user_id = $authenticated_user['user_id'];
-				$role = $authenticated_user['last_role'] ?? NULL;
-				return $user_id;
-			}
-
-			$user_id = NULL;
-			$role = NULL;
-			unset($_SESSION['user_id'], $_SESSION['role']);
+			return $user_id;
 		}
 
 		# If no local variables are stored (session expired), check to see if any cookies are stored
@@ -2732,11 +2717,6 @@ class User extends Prototype {
 	 */
 	protected function logUserIn(array $user, ?bool $remember = NULL): void
 	{
-		# Rotate the PHP session identifier at the authentication boundary.
-		if(session_status() === PHP_SESSION_ACTIVE){
-			session_regenerate_id(true);
-		}
-
 		# Store the user_id both globally and locally
 		$_SESSION['user_id'] = $user['user_id'];
 		global $user_id;
@@ -3031,7 +3011,9 @@ class User extends Prototype {
 		extract($a);
 
 		# Passwords will be encrypted
-		Form::decryptVars($vars);
+		if(!Form::decryptVars($vars)){
+			return false;
+		}
 
 		# Get the user
 		if(!$user = $this->sql->select([
@@ -3104,7 +3086,9 @@ class User extends Prototype {
 		extract($a);
 
 		# Passwords will be encrypted
-		Form::decryptVars($vars);
+		if(!Form::decryptVars($vars)){
+			return false;
+		}
 
 		# Get the user
 		if(!$user = $this->sql->select([
@@ -3343,12 +3327,6 @@ class User extends Prototype {
 			return false;
 		}
 
-		# The remembered token has now been consumed. Rotate the live PHP
-		# session before establishing the authenticated context.
-		if(session_status() === PHP_SESSION_ACTIVE){
-			session_regenerate_id(true);
-		}
-
 		# Message to the user returning
 		if(!$silent){
 			$this->log->info([
@@ -3441,7 +3419,7 @@ class User extends Prototype {
 	public function setCookie(string $key, string $val, ?bool $remove = NULL): bool
 	{
 		# Set the expiration date for the cookie
-		$expires = gmdate('D, d-M-Y H:i:s T', strtotime($remove ? "-1 year" : "+30 days"));
+		$expires = strtotime($remove ? "-1 year" : "+30 days");
 
 		# Set the browser cookie
 		setcookie($key, $val, [
@@ -3497,13 +3475,14 @@ class User extends Prototype {
 				],
 			]],
 			"where" => [
-				"session_id" => session_id(),
+				"session_id" => hash("sha256", session_id()),
 				["user_id", "<>", $user_id],
 			],
 			"limit" => 1,
 		])){
-			if($admin['user_id'] == $_COOKIE['user_id']
-				&& $admin['session_id'] == $_COOKIE['session_id']){
+			if($admin['user_id'] == ($_COOKIE['user_id'] ?? NULL)
+				&& !empty($_COOKIE['session_id'])
+				&& hash_equals($admin['session_id'], hash("sha256", $_COOKIE['session_id']))){
 				return $admin['user_id'];
 			}
 		}

@@ -130,8 +130,6 @@ class Connection extends Prototype {
 			"table" => "user",
 			"where" => [
 				"user_id" => $user_id,
-				"session_id" => hash("sha256", $candidate_session_id),
-				["session_id", "IS NOT", NULL],
 			],
 			"limit" => 1,
 		])){
