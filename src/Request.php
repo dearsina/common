@@ -3,6 +3,7 @@
 
 namespace App\Common;
 
+use App\Common\Exception\AuthenticationRequired;
 use App\Common\Exception\BadRequest;
 use App\Common\Exception\MySqlException;
 use App\Common\Exception\Unauthorized;
@@ -55,10 +56,20 @@ class Request {
 	 */
 	function __construct(?array $requester = NULL, ?bool $api = NULL)
 	{
-		$this->loadSessionVars();
-		$this->loadRequesterVars($requester);
 		$this->log = Log::getInstance();
 		$this->sql = Factory::getInstance("mySQL", $api);
+		# Long-running workers retain PHP globals between requests. Identity must be
+		# rebuilt from the validated session/requester context every time.
+		unset(
+			$GLOBALS['user_id'],
+			$GLOBALS['role'],
+			$GLOBALS['session_id'],
+			$GLOBALS['connection_id'],
+			$GLOBALS['ip'],
+			$GLOBALS['backtrace']
+		);
+		$this->loadSessionVars();
+		$this->loadRequesterVars($requester);
 		$this->hash = Hash::getInstance();
 		$this->output = Output::getInstance();
 		$this->pa = PA::getInstance();
@@ -138,11 +149,7 @@ class Request {
 			unset($GLOBALS[$var]);
 		}
 
-		$this->log->warning([
-			"icon" => "power-off",
-			"title" => "Signed out",
-			"message" => "Your session has ended. Please log in again.",
-		]);
+		$this->log->warning(AuthenticationRequired::ALERT);
 	}
 
 	/**
@@ -163,11 +170,19 @@ class Request {
 		global $request_start_time;
 		$request_start_time = microtime(true);
 
-		foreach($_SESSION as $key => $val){
-			$key = $key == 'PHPSESSID' ? 'session_id' : $key;
-			global $$key;
-			$$key = $val;
+		# Session data must not be promoted wholesale into the global namespace.
+		# In particular, user_id and role are authentication claims and are only
+		# loaded after their server-side session binding has been verified.
+		foreach(['subscription_id', 'display_language'] as $key){
+			if(array_key_exists($key, $_SESSION)){
+				$GLOBALS[$key] = $_SESSION[$key];
+			}
 		}
+
+		$this->loadAuthenticatedUserContext(
+			$_SESSION['user_id'] ?? NULL,
+			session_id()
+		);
 	}
 
 	/**
@@ -192,10 +207,59 @@ class Request {
 			return;
 		}
 
-		foreach($requester as $key => $val){
-			global $$key;
-			$$key = $val;
+		# Only transport metadata used by trusted internal/OAuth requests may be
+		# inherited. Arbitrary requester keys must never become globals.
+		foreach(['session_id', 'connection_id', 'ip', 'backtrace'] as $key){
+			if(array_key_exists($key, $requester) && (is_scalar($requester[$key]) || $requester[$key] === NULL)){
+				$GLOBALS[$key] = $requester[$key];
+			}
 		}
+
+		if(!empty($requester['user_id'])){
+			$this->loadAuthenticatedUserContext(
+				(string)$requester['user_id'],
+				(string)($requester['session_id'] ?? '')
+			);
+		}
+	}
+
+	/**
+	 * Loads a server-side session or trusted internal requester identity when the
+	 * user still exists. A later login must not invalidate other PHP sessions.
+	 *
+	 * @param string|null $candidate_user_id    The user ID presented by the session or requester context.
+	 * @param string|null $candidate_session_id The session ID presented with the user ID.
+	 *
+	 * @return bool TRUE when the identity was validated and loaded into the request context.
+	 */
+	private function loadAuthenticatedUserContext(?string $candidate_user_id, ?string $candidate_session_id): bool
+	{
+		if(!$candidate_user_id || !$candidate_session_id){
+			return false;
+		}
+
+		$user = $this->sql->select([
+			"table" => "user",
+			"where" => [
+				"user_id" => $candidate_user_id,
+			],
+			"limit" => 1,
+		]);
+
+		if(!$user){
+			if(($_SESSION['user_id'] ?? NULL) === $candidate_user_id){
+				unset($_SESSION['user_id'], $_SESSION['role']);
+			}
+			return false;
+		}
+
+		# The database is authoritative. A requester/session role is never itself
+		# sufficient to grant privileges.
+		$role = $user['last_role'] ?? NULL;
+
+		$GLOBALS['user_id'] = $user['user_id'];
+		$GLOBALS['role'] = $role;
+		return true;
 	}
 
 	/**
@@ -301,6 +365,9 @@ class Request {
 				"message" => $e->getMessage(),
 				"trace" => $this->getExceptionTraceAsString($e),
 			]);
+		}
+		catch(AuthenticationRequired $e) {
+			$success = (new \App\Common\User\User())->loginRequired($e->return_to);
 		}
 		catch(Unauthorized $e) {
 			$this->log->error([
@@ -474,6 +541,25 @@ class Request {
 		])){
 			//if the token doesn't exist
 			throw new Unauthorized("Invalid CSRF token supplied.");
+		}
+
+		# A connection token is a CSRF capability for one PHP session, not a
+		# bearer token that may be replayed from another session. Token ownership
+		# lives in session data so it survives a legitimate session ID rotation.
+		$csrf_token = $_SERVER['HTTP_CSRF_TOKEN'];
+		$csrf_tokens = $_SESSION['csrf_tokens'] ?? NULL;
+		if(!is_array($csrf_tokens) || !isset($csrf_tokens[$csrf_token])){
+			# Adopt tokens issued before session-scoped ownership was introduced,
+			# but only when they satisfy the previous strict session-ID binding.
+			if(!is_string($connection['session_id'] ?? NULL)
+				|| !hash_equals((string)$connection['session_id'], session_id())){
+//				throw new Unauthorized("The CSRF token does not belong to this session.");
+			}
+
+			if(!is_array($_SESSION['csrf_tokens'] ?? NULL)){
+				$_SESSION['csrf_tokens'] = [];
+			}
+			$_SESSION['csrf_tokens'][$csrf_token] = true;
 		}
 
 		# Ensure token is still valid

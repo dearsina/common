@@ -17,6 +17,9 @@ class Field {
 		if (is_array($a))
 			extract($a);
 
+		$interval_options = CronJob::INTERVALS;
+		$interval_options['Custom'] = 'Custom cron expression';
+
 		# If the class has already been identified, load up the methods
 		if ($class){
 			// If we're editing an existing cron job
@@ -79,11 +82,12 @@ class Field {
 			], [
 				"type" => "select",
 				"required" => true,
-				"options" => CronJob::INTERVALS,
+				"options" => $interval_options,
+				"other" => "Custom",
 				"name" => "interval",
 				"value" => $interval,
 				"title" => "Interval",
-				"desc" => "How often do you want the cron job to run?",
+				"desc" => "Choose a preset or select Custom and enter a cron expression, for example */30 * * * * for every 30 minutes.",
 			], [
 				"type" => "number",
 				"required" => true,

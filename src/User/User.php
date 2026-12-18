@@ -3,6 +3,7 @@
 
 namespace App\Common\User;
 
+use App\Common\Exception\AuthenticationRequired;
 use App\Common\Geolocation\Geolocation;
 use App\Common\Prototype;
 use App\Common\Connection\Connection;
@@ -903,7 +904,7 @@ class User extends Prototype {
 			&& $user = $this->sql->select([
 				"table" => "user",
 				"where" => [
-					"session_id" => $_COOKIE['session_id'],
+					"session_id" => hash("sha256", $_COOKIE['session_id']),
 					"user_id" => $_COOKIE['user_id'],
 					["session_id", "IS NOT", NULL],
 				],
@@ -1625,7 +1626,9 @@ class User extends Prototype {
 		# If the user has a password, check it
 		if($user['password']){
 			# Decrypt the (password) vars
-			\App\UI\Form\Form::decryptVars($vars);
+			if(!\App\UI\Form\Form::decryptVars($vars)){
+				return false;
+			}
 
 			# Check to see if the password is correct, compared to the password on file
 			if(!$this->validatePassword($vars['password'], $user['password'])){
@@ -1786,7 +1789,9 @@ class User extends Prototype {
 		# No need to check the password if it's an internal call
 		if(!$internal){
 			# Decrypt the (password) vars
-			\App\UI\Form\Form::decryptVars($vars);
+			if(!\App\UI\Form\Form::decryptVars($vars)){
+				return false;
+			}
 
 			# Check to see if the password is correct, compared to the password on file
 			if(!$this->validatePassword($vars['password'], $user['password'])){
@@ -2015,6 +2020,8 @@ class User extends Prototype {
 	 * the CSRF token for AJAX requests and the ID
 	 * for any websockets data transfers both ways.
 	 *
+	 * @param array $a Request context containing the subscription and browser tab IDs.
+	 *
 	 * @return bool
 	 * @throws Exception
 	 */
@@ -2022,12 +2029,21 @@ class User extends Prototype {
 	{
 		extract($a);
 
+		# Restore a remembered login before navigation and page requests run in parallel.
+		$this->isLoggedIn(true);
+
 		# Get the connection ID
 		$connection = new Connection();
 		$connection_id = $connection->setConnection([
 			"fingerprint" => $vars['subscription_id'],
 			"tab_id" => $vars['tab_id'],
 		]);
+
+		# Bind the token to the browser session data.
+		if(!is_array($_SESSION['csrf_tokens'] ?? NULL)){
+			$_SESSION['csrf_tokens'] = [];
+		}
+		$_SESSION['csrf_tokens'][$connection_id] = true;
 
 		# The CSRF token is the connection UUID, return it to the user
 		$this->output->setVar("token", $connection_id);
@@ -2238,6 +2254,14 @@ class User extends Prototype {
 			return $this->isLoggedIn();
 		}
 		return false;
+	}
+
+	/** Require a login with remembered-cookie recovery; an explicit return route must omit submitted action values. */
+	public function requireLogin(?array $return_to = NULL): void
+	{
+		if(!$this->isLoggedIn(true)){
+			throw new AuthenticationRequired($return_to);
+		}
 	}
 
 	/**
@@ -2788,6 +2812,7 @@ class User extends Prototype {
 			"table" => "connection",
 			"set" => [
 				"user_id" => $user_id,
+				"session_id" => session_id(),
 			],
 			"id" => $_SERVER['HTTP_CSRF_TOKEN'],
 		]);
@@ -2986,7 +3011,9 @@ class User extends Prototype {
 		extract($a);
 
 		# Passwords will be encrypted
-		Form::decryptVars($vars);
+		if(!Form::decryptVars($vars)){
+			return false;
+		}
 
 		# Get the user
 		if(!$user = $this->sql->select([
@@ -3059,7 +3086,9 @@ class User extends Prototype {
 		extract($a);
 
 		# Passwords will be encrypted
-		Form::decryptVars($vars);
+		if(!Form::decryptVars($vars)){
+			return false;
+		}
 
 		# Get the user
 		if(!$user = $this->sql->select([
@@ -3390,7 +3419,7 @@ class User extends Prototype {
 	public function setCookie(string $key, string $val, ?bool $remove = NULL): bool
 	{
 		# Set the expiration date for the cookie
-		$expires = gmdate('D, d-M-Y H:i:s T', strtotime($remove ? "-1 year" : "+30 days"));
+		$expires = strtotime($remove ? "-1 year" : "+30 days");
 
 		# Set the browser cookie
 		setcookie($key, $val, [
@@ -3446,13 +3475,14 @@ class User extends Prototype {
 				],
 			]],
 			"where" => [
-				"session_id" => session_id(),
+				"session_id" => hash("sha256", session_id()),
 				["user_id", "<>", $user_id],
 			],
 			"limit" => 1,
 		])){
-			if($admin['user_id'] == $_COOKIE['user_id']
-				&& $admin['session_id'] == $_COOKIE['session_id']){
+			if($admin['user_id'] == ($_COOKIE['user_id'] ?? NULL)
+				&& !empty($_COOKIE['session_id'])
+				&& hash_equals($admin['session_id'], hash("sha256", $_COOKIE['session_id']))){
 				return $admin['user_id'];
 			}
 		}
@@ -3492,12 +3522,13 @@ class User extends Prototype {
 			return false;
 		}
 
-		//If the user is NOT logged in
-		$this->log->warning([
-			"icon" => "lock-alt",
-			"title" => 'Credentials required',
-			"message" => 'Please log in to continue.',
-		]);
+		return $this->loginRequired($a);
+	}
+
+	/** Show the shared missing-login warning and retain the requested route for return after login. */
+	public function loginRequired(?array $a = NULL): bool
+	{
+		$this->log->warning(AuthenticationRequired::ALERT);
 
 		$this->hash->set([
 			"rel_table" => "user",
