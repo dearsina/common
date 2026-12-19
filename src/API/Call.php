@@ -116,6 +116,9 @@ class Call {
 	 */
 	public function handler(array $a): void
 	{
+		if(class_exists(\App\AccessViolation\Recorder::class)){
+			\App\AccessViolation\Recorder::begin($a);
+		}
 		$request_started_at = str::startTimer();
 
 		/**
@@ -451,6 +454,9 @@ class Call {
 	 */
 	private function alignAccess(): void
 	{
+		global $subscription_api_key_context, $subscription_api_key_token;
+		$subscription_api_key_context = $subscription_api_key_token = NULL;
+
 		# Ensure the Authorization header has been sent
 		if(!$this->getAuthorizationHeader()){
 			throw new Unauthorized("No Authorization header sent.");
@@ -482,10 +488,8 @@ class Call {
 		global $subscription_id;
 		$subscription_id = $subscription['subscription_id'];
 
-		global $subscription_api_key_context;
 		$subscription_api_key_context = $subscription_api_key;
 
-		global $subscription_api_key_token;
 		$subscription_api_key_token = $api_key;
 
 		# Log the API call connection

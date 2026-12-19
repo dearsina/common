@@ -311,6 +311,9 @@ class Request {
 	 */
 	public function handler(array $a): bool|string|null
     {
+		if(class_exists(\App\AccessViolation\Recorder::class)){
+			\App\AccessViolation\Recorder::begin($a);
+		}
 		/**
 		 * The method is placed in a try/catch
 		 * to catch any exceptions thrown by system errors.
@@ -367,6 +370,9 @@ class Request {
 			]);
 		}
 		catch(AuthenticationRequired $e) {
+			if(class_exists(\App\AccessViolation\Recorder::class)){
+				\App\AccessViolation\Recorder::denied($a ?? NULL);
+			}
 			$success = (new \App\Common\User\User())->loginRequired($e->return_to);
 		}
 		catch(Unauthorized $e) {

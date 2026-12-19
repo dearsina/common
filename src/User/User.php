@@ -2339,6 +2339,7 @@ class User extends Prototype {
 			"limit" => 1,
 		])){
 			$this->log->error([
+				"log" => !$this->recordFailedSignIn(),
 				"closeInSeconds" => 10,
 				"container" => ".card-body",
 				"title" => 'Invalid credentials',
@@ -2389,6 +2390,7 @@ class User extends Prototype {
 		if($this->tooManyFailedLoginAttempts($user)){
 			// If the user has reached the maximum number of failed login attempts
 			$this->log->error([
+				"log" => !$this->recordFailedSignIn(),
 				"container" => ".card-body",
 				"title" => 'Account locked',
 				"message" => 'You reached the maximum number of failed login attempts.
@@ -2403,16 +2405,16 @@ class User extends Prototype {
 		# Check to see if the password is correct, compared to the password on file
 		if(!$this->validatePassword($vars['password'], $user['password'])){
 			// If the password is incorrect
+			$recorded = $this->recordFailedSignIn();
 
 			# Warn user about the failed login attempt
 			$this->warnUserAboutFailedLoginAttempt($user);
 
-			if($remaining_login_attempts = User::MAX_FAILED_LOGIN_ATTEMPTS - $user['failed_login_attempts']){
-
-				# Register one more failed login attempt
-				$this->addOneMoreFailedLoginAttempt($user);
+			$this->addOneMoreFailedLoginAttempt($user);
+			if(!$this->tooManyFailedLoginAttempts($user)){
 
 				$this->log->error([
+					"log" => !$recorded,
 					"container" => ".card-body",
 					"title" => 'Invalid credentials',
 					"message" => "The email address cannot be found or the password is incorrect.
@@ -2423,6 +2425,7 @@ class User extends Prototype {
 			else {
 				// If the user has reached the maximum number of failed login attempts
 				$this->log->error([
+					"log" => !$recorded,
 					"container" => ".card-body",
 					"title" => 'Too many failed login attempts',
 					"message" => 'You have reached the maximum number of failed login attempts.
@@ -2470,18 +2473,51 @@ class User extends Prototype {
 		return true;
 	}
 
+	/** Report expected login failures through the application recorder when available. */
+	protected function recordFailedSignIn(): bool
+	{
+		if(!class_exists(\App\AccessViolation\Recorder::class)){
+			return false;
+		}
+		\App\AccessViolation\Recorder::failedLogin();
+		return true;
+	}
+
+	/** Increment the live counter and report the single transition into a locked account. */
 	protected function addOneMoreFailedLoginAttempt(array &$user): void
 	{
-		$user['failed_login_attempts']++;
-
-		$this->sql->update([
-			"table" => "user",
-			"id" => $user['user_id'],
-			"set" => [
-				"failed_login_attempts" => $user['failed_login_attempts'],
-			],
-			"user_id" => false,
-		]);
+		global $user_id;
+		while(!$this->tooManyFailedLoginAttempts($user)){
+			$previous = $user['failed_login_attempts'];
+			$next = (int)$previous + 1;
+			$write = $this->sql->update([
+				"table" => "user",
+				"user_id" => $user_id ?: false,
+				"where" => [
+					"user_id" => $user['user_id'],
+					"failed_login_attempts" => $previous,
+				],
+				"set" => [
+					"failed_login_attempts" => $next,
+				],
+			]);
+			if($write['affected_rows']){
+				$user['failed_login_attempts'] = $next;
+				if($next === self::MAX_FAILED_LOGIN_ATTEMPTS && class_exists(\App\AccessViolation\Recorder::class)){
+					\App\AccessViolation\Recorder::locked($user['user_id']);
+				}
+				return;
+			}
+			$current = $this->sql->select([
+				"table" => "user",
+				"columns" => ["failed_login_attempts"],
+				"id" => $user['user_id'],
+			]);
+			if(!$current){
+				return;
+			}
+			$user['failed_login_attempts'] = $current['failed_login_attempts'];
+		}
 	}
 
 	public function resetFailedLoginAttempts(array &$user): void
@@ -3511,9 +3547,15 @@ class User extends Prototype {
 			$message = $access_denied_message;
 		}
 
+		$violation_recorder = class_exists(\App\AccessViolation\Recorder::class);
+		if($violation_recorder){
+			\App\AccessViolation\Recorder::denied($a);
+		}
+
 		if($user_id){
 			//if a user is logged in, and is trying to perform an action they do not have access to
 			$this->log->error([
+				"log" => !$violation_recorder,
 				"title" => "Access violation",
 				"message" => "{$message} If you believe you should have access, please notify the administrators.",
 				"trace" => str::backtrace(true, false),
